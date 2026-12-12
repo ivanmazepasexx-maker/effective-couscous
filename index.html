@@ -1,0 +1,2836 @@
+<!DOCTYPE html>
+<html lang="uk"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Принцеска в нічному парку ✨</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;600;700;800;900&amp;display=swap" rel="stylesheet">
+    <style>
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+
+        body {
+            font-family: 'Nunito', sans-serif;
+            background-color: #07080c;
+            color: #f3f4f6;
+            margin: 0;
+            padding: 0;
+            overflow-x: hidden;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* Теми атмосфери парку */
+        .theme-night {
+            background: radial-gradient(circle at 50% 34%, #232738 0%, #131622 60%, #08090e 100%);
+        }
+        .theme-sunset {
+            background: radial-gradient(circle at 50% 32%, #4e2239 0%, #261429 58%, #0f0a13 100%);
+        }
+        .theme-starfall {
+            background: radial-gradient(circle at 50% 30%, #172b4d 0%, #0e1629 60%, #060811 100%);
+        }
+
+        .app-shell {
+            transition: background 0.8s ease;
+            position: relative;
+            overflow: hidden;
+        }
+
+        /* Вінтажна зернистість плівки як у TikTok-референсі */
+        .film-grain {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            opacity: 0.065;
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+            z-index: 25;
+        }
+
+        /* Тепле світло від ліхтарів */
+        .lamp-glow {
+            background: radial-gradient(ellipse at top, rgba(255, 243, 196, 0.35) 0%, rgba(255, 235, 160, 0.08) 55%, transparent 80%);
+            clip-path: polygon(42% 0%, 58% 0%, 100% 100%, 0% 100%);
+            animation: lampFlicker 5s infinite alternate ease-in-out;
+        }
+
+        @keyframes lampFlicker {
+            0%, 100% { opacity: 0.92; }
+            50% { opacity: 0.72; }
+            75% { opacity: 0.96; }
+        }
+
+        /* ==========================================
+           МІКРО-АНІМАЦІЇ ТА СТАНИ ПЕРСОНАЖА
+           ========================================== */
+        .chibi-breathe {
+            animation: breathe 3s infinite ease-in-out;
+            transform-origin: bottom center;
+        }
+
+        @keyframes breathe {
+            0%, 100% { transform: scaleY(1) translateY(0); }
+            50% { transform: scaleY(1.018) translateY(-1.5px); }
+        }
+
+        .chibi-hug {
+            animation: hugJump 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transform-origin: bottom center;
+        }
+
+        @keyframes hugJump {
+            0% { transform: scale(1, 1) translateY(0); }
+            25% { transform: scale(1.06, 0.93) translateY(3px); }
+            55% { transform: scale(0.96, 1.05) translateY(-12px); }
+            100% { transform: scale(1, 1) translateY(0); }
+        }
+
+        .chibi-lips-kiss {
+            animation: lipsKissLean 0.75s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transform-origin: bottom center;
+        }
+
+        @keyframes lipsKissLean {
+            0% { transform: scale(1) translateY(0) rotate(0deg); }
+            35% { transform: scale(1.07) translateY(-5px) rotate(-2deg); }
+            65% { transform: scale(1.05) translateY(-3px) rotate(2deg); }
+            100% { transform: scale(1) translateY(0) rotate(0deg); }
+        }
+
+        .chibi-tickle {
+            animation: tickleWiggle 0.28s infinite ease-in-out;
+            transform-origin: bottom center;
+        }
+
+        @keyframes tickleWiggle {
+            0%, 100% { transform: rotate(-4deg) translateY(-2px) scale(1.02, 0.98); }
+            50% { transform: rotate(4deg) translateY(-5px) scale(0.98, 1.03); }
+        }
+
+        .chibi-spin {
+            animation: danceSpin 0.95s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transform-origin: bottom center;
+        }
+
+        @keyframes danceSpin {
+            0% { transform: scaleX(1) translateY(0) rotate(0deg); }
+            25% { transform: scaleX(0.15) translateY(-10px) rotate(-5deg); }
+            50% { transform: scaleX(-1) translateY(-14px) rotate(0deg); }
+            75% { transform: scaleX(0.15) translateY(-8px) rotate(5deg); }
+            100% { transform: scaleX(1) translateY(0) rotate(0deg); }
+        }
+
+        .chibi-sing {
+            animation: singSway 1.05s infinite ease-in-out;
+            transform-origin: bottom center;
+        }
+
+        @keyframes singSway {
+            0%, 100% { transform: rotate(-2.5deg) translateY(0); }
+            50% { transform: rotate(2.5deg) translateY(-3.5px); }
+        }
+
+        .chibi-sleep {
+            animation: sleepBob 3.6s infinite ease-in-out;
+            transform-origin: bottom center;
+        }
+
+        @keyframes sleepBob {
+            0%, 100% { transform: rotate(0deg) scaleY(1); }
+            50% { transform: rotate(2.8deg) scaleY(0.985); }
+        }
+
+        /* Похитування хвостиків і заколок на вітерці */
+        @keyframes pigtailIdleLeft {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(3.8deg); }
+        }
+        @keyframes pigtailIdleRight {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(-3.8deg); }
+        }
+        .pigtail-left {
+            transform-origin: 67px 134px;
+            animation: pigtailIdleLeft 3.1s infinite ease-in-out;
+        }
+        .pigtail-right {
+            transform-origin: 153px 134px;
+            animation: pigtailIdleRight 3.1s infinite ease-in-out;
+        }
+
+        @keyframes pigtailBoing {
+            0% { transform: rotate(0deg) scale(1); }
+            25% { transform: rotate(-22deg) scale(1.14); }
+            50% { transform: rotate(16deg) scale(0.94); }
+            75% { transform: rotate(-10deg) scale(1.05); }
+            100% { transform: rotate(0deg) scale(1); }
+        }
+        .pigtail-boing {
+            animation: pigtailBoing 0.65s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
+        }
+
+        /* Плавний нахил голови при погладжуванні */
+        #headGroup {
+            transform-origin: 110px 146px;
+            transition: transform 0.14s ease-out;
+        }
+
+        /* Падаюча зірка */
+        @keyframes shootingStar {
+            0% { transform: translate(0, 0) rotate(-35deg) scaleX(0.2); opacity: 0; }
+            15% { opacity: 1; transform: translate(-35px, 24px) rotate(-35deg) scaleX(1); }
+            100% { transform: translate(-245px, 168px) rotate(-35deg) scaleX(0.5); opacity: 0; }
+        }
+
+        .shooting-star {
+            position: absolute;
+            width: 75px;
+            height: 2px;
+            background: linear-gradient(90deg, #ffffff, rgba(254, 240, 138, 0.45), transparent);
+            border-radius: 999px;
+            pointer-events: none;
+            animation: shootingStar 1.3s ease-out forwards;
+            z-index: 5;
+        }
+
+        /* Повзунок ніжності */
+        input[type=range].tenderness-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 6px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.22);
+            outline: none;
+            cursor: pointer;
+        }
+
+        input[type=range].tenderness-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #f8fafc;
+            box-shadow: 0 0 12px rgba(244, 114, 182, 0.95), 0 2px 6px rgba(0,0,0,0.5);
+            cursor: pointer;
+            transition: transform 0.15s ease;
+        }
+
+        input[type=range].tenderness-slider::-webkit-slider-thumb:active {
+            transform: scale(1.22);
+            background: #ffffff;
+        }
+
+        /* Літаючі сердечка та нотки */
+        @keyframes floatHeart {
+            0% {
+                transform: translateY(0) scale(0.55) rotate(var(--rot-start));
+                opacity: 0;
+            }
+            20% { opacity: 0.98; }
+            100% {
+                transform: translateY(-165px) translateX(var(--drift-x)) scale(1.15) rotate(var(--rot-end));
+                opacity: 0;
+            }
+        }
+
+        .floating-heart {
+            position: absolute;
+            pointer-events: none;
+            animation: floatHeart var(--dur) ease-out forwards;
+            z-index: 18;
+        }
+
+        /* Живий бабл реплік персонажа */
+        .speech-bubble {
+            transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        .speech-bubble::after {
+            content: '';
+            position: absolute;
+            bottom: -6px;
+            left: 50%;
+            transform: translateX(-50%);
+            border-width: 6px 6px 0;
+            border-style: solid;
+            border-color: rgba(24, 27, 36, 0.94) transparent transparent transparent;
+        }
+
+        /* Спливаючі міні-ефекти */
+        @keyframes popText {
+            0% { transform: translate(-50%, 0) scale(0.5); opacity: 0; }
+            22% { transform: translate(-50%, -18px) scale(1.08); opacity: 1; }
+            80% { transform: translate(-50%, -34px) scale(1); opacity: 1; }
+            100% { transform: translate(-50%, -46px) scale(0.9); opacity: 0; }
+        }
+
+        .pop-bubble {
+            position: absolute;
+            pointer-events: none;
+            animation: popText 1.2s ease-out forwards;
+            z-index: 32;
+            text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+            white-space: nowrap;
+        }
+
+        /* Мерехтіння зірок */
+        @keyframes twinkle {
+            0%, 100% { opacity: 0.25; transform: scale(0.85); }
+            50% { opacity: 1; transform: scale(1.22); }
+        }
+
+        .star-twinkle {
+            animation: twinkle var(--twinkle-dur) infinite ease-in-out;
+        }
+
+        /* Сердечка для міні-гри */
+        @keyframes gameHeartFall {
+            0% { transform: translateY(-20px) rotate(-10deg); opacity: 0; }
+            15% { opacity: 1; }
+            100% { transform: translateY(315px) rotate(15deg); opacity: 0.95; }
+        }
+
+        .catchable-heart {
+            position: absolute;
+            cursor: pointer;
+            z-index: 28;
+            animation: gameHeartFall 3.2s linear forwards;
+            filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.8));
+        }
+
+        .modal-backdrop {
+            background: rgba(8, 9, 13, 0.84);
+            backdrop-filter: blur(8px);
+        }
+    </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0px}.inset-2{inset:0.5rem}.-right-1{right:-0.25rem}.-top-1{top:-0.25rem}.bottom-0{bottom:0px}.bottom-10{bottom:2.5rem}.bottom-11{bottom:2.75rem}.bottom-4{bottom:1rem}.left-1\/2{left:50%}.left-11{left:2.75rem}.left-4{left:1rem}.left-8{left:2rem}.right-0{right:0px}.right-11{right:2.75rem}.right-4{right:1rem}.right-7{right:1.75rem}.right-8{right:2rem}.top-0{top:0px}.top-2{top:0.5rem}.top-24{top:6rem}.top-3{top:0.75rem}.top-4{top:1rem}.z-10{z-index:10}.z-20{z-index:20}.z-30{z-index:30}.z-40{z-index:40}.z-50{z-index:50}.-mt-2{margin-top:-0.5rem}.-mt-28{margin-top:-7rem}.mb-2{margin-bottom:0.5rem}.mt-0\.5{margin-top:0.125rem}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-10{height:2.5rem}.h-11{height:2.75rem}.h-14{height:3.5rem}.h-16{height:4rem}.h-2\.5{height:0.625rem}.h-32{height:8rem}.h-44{height:11rem}.h-56{height:14rem}.h-8{height:2rem}.h-\[345px\]{height:345px}.h-full{height:100%}.max-h-\[88vh\]{max-height:88vh}.max-h-full{max-height:100%}.min-h-\[105px\]{min-height:105px}.min-h-screen{min-height:100vh}.w-1\.5{width:0.375rem}.w-10{width:2.5rem}.w-11{width:2.75rem}.w-14{width:3.5rem}.w-16{width:4rem}.w-24{width:6rem}.w-48{width:12rem}.w-6{width:1.5rem}.w-8{width:2rem}.w-full{width:100%}.max-w-\[360px\]{max-width:360px}.max-w-\[380px\]{max-width:380px}.max-w-\[430px\]{max-width:430px}.max-w-\[90\%\]{max-width:90%}.max-w-full{max-width:100%}.flex-1{flex:1 1 0%}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-y-1\/2{--tw-translate-y:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.scale-100{--tw-scale-x:1;--tw-scale-y:1;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.scale-105{--tw-scale-x:1.05;--tw-scale-y:1.05;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@keyframes bounce{0%, 100%{transform:translateY(-25%);animation-timing-function:cubic-bezier(0.8,0,1,1)}50%{transform:none;animation-timing-function:cubic-bezier(0,0,0.2,1)}}.animate-bounce{animation:bounce 1s infinite}.cursor-grab{cursor:grab}.cursor-pointer{cursor:pointer}.touch-none{touch-action:none}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-5{grid-template-columns:repeat(5, minmax(0, 1fr))}.flex-col{flex-direction:column}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-0\.5{gap:0.125rem}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3\.5{gap:0.875rem}.gap-4{gap:1rem}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-t-full{border-top-left-radius:9999px;border-top-right-radius:9999px}.rounded-t-md{border-top-left-radius:0.375rem;border-top-right-radius:0.375rem}.border{border-width:1px}.border-2{border-width:2px}.border-\[\#1f2229\]{--tw-border-opacity:1;border-color:rgb(31 34 41 / var(--tw-border-opacity, 1))}.border-pink-400\/25{border-color:rgb(244 114 182 / 0.25)}.border-pink-400\/30{border-color:rgb(244 114 182 / 0.3)}.border-pink-400\/40{border-color:rgb(244 114 182 / 0.4)}.border-white\/10{border-color:rgb(255 255 255 / 0.1)}.border-white\/15{border-color:rgb(255 255 255 / 0.15)}.border-white\/20{border-color:rgb(255 255 255 / 0.2)}.border-white\/5{border-color:rgb(255 255 255 / 0.05)}.bg-\[\#181a20\]{--tw-bg-opacity:1;background-color:rgb(24 26 32 / var(--tw-bg-opacity, 1))}.bg-\[\#181b24\]{--tw-bg-opacity:1;background-color:rgb(24 27 36 / var(--tw-bg-opacity, 1))}.bg-\[\#cbd5e1\]{--tw-bg-opacity:1;background-color:rgb(203 213 225 / var(--tw-bg-opacity, 1))}.bg-\[\#fef9c3\]{--tw-bg-opacity:1;background-color:rgb(254 249 195 / var(--tw-bg-opacity, 1))}.bg-black\/30{background-color:rgb(0 0 0 / 0.3)}.bg-black\/40{background-color:rgb(0 0 0 / 0.4)}.bg-black\/60{background-color:rgb(0 0 0 / 0.6)}.bg-pink-500{--tw-bg-opacity:1;background-color:rgb(236 72 153 / var(--tw-bg-opacity, 1))}.bg-pink-500\/20{background-color:rgb(236 72 153 / 0.2)}.bg-pink-500\/25{background-color:rgb(236 72 153 / 0.25)}.bg-rose-500\/95{background-color:rgb(244 63 94 / 0.95)}.bg-white\/10{background-color:rgb(255 255 255 / 0.1)}.bg-white\/15{background-color:rgb(255 255 255 / 0.15)}.bg-white\/20{background-color:rgb(255 255 255 / 0.2)}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.bg-gradient-to-t{background-image:linear-gradient(to top, var(--tw-gradient-stops))}.from-\[\#07080c\]{--tw-gradient-from:#07080c var(--tw-gradient-from-position);--tw-gradient-to:rgb(7 8 12 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-rose-500{--tw-gradient-from:#f43f5e var(--tw-gradient-from-position);--tw-gradient-to:rgb(244 63 94 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-\[\#101218\]\/95{--tw-gradient-to:rgb(16 18 24 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), rgb(16 18 24 / 0.95) var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-pink-500{--tw-gradient-to:rgb(236 72 153 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #ec4899 var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-pink-500{--tw-gradient-to:#ec4899 var(--tw-gradient-to-position)}.to-rose-400{--tw-gradient-to:#fb7185 var(--tw-gradient-to-position)}.to-transparent{--tw-gradient-to:transparent var(--tw-gradient-to-position)}.object-contain{object-fit:contain}.p-0\.5{padding:0.125rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.pb-1{padding-bottom:0.25rem}.pb-5{padding-bottom:1.25rem}.pt-2{padding-top:0.5rem}.pt-3\.5{padding-top:0.875rem}.text-left{text-align:left}.text-center{text-align:center}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-\[10\.5px\]{font-size:10.5px}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[8\.5px\]{font-size:8.5px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.leading-relaxed{line-height:1.625}.leading-snug{line-height:1.375}.tracking-wider{letter-spacing:0.05em}.tracking-widest{letter-spacing:0.1em}.text-\[\#0f172a\]{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-amber-200{--tw-text-opacity:1;color:rgb(253 230 138 / var(--tw-text-opacity, 1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153 / var(--tw-text-opacity, 1))}.text-gray-100{--tw-text-opacity:1;color:rgb(243 244 246 / var(--tw-text-opacity, 1))}.text-gray-200{--tw-text-opacity:1;color:rgb(229 231 235 / var(--tw-text-opacity, 1))}.text-gray-300{--tw-text-opacity:1;color:rgb(209 213 219 / var(--tw-text-opacity, 1))}.text-gray-400{--tw-text-opacity:1;color:rgb(156 163 175 / var(--tw-text-opacity, 1))}.text-gray-500{--tw-text-opacity:1;color:rgb(107 114 128 / var(--tw-text-opacity, 1))}.text-pink-100{--tw-text-opacity:1;color:rgb(252 231 243 / var(--tw-text-opacity, 1))}.text-pink-200{--tw-text-opacity:1;color:rgb(251 207 232 / var(--tw-text-opacity, 1))}.text-pink-300{--tw-text-opacity:1;color:rgb(249 168 212 / var(--tw-text-opacity, 1))}.text-pink-300\/90{color:rgb(249 168 212 / 0.9)}.text-pink-400{--tw-text-opacity:1;color:rgb(244 114 182 / var(--tw-text-opacity, 1))}.text-purple-200{--tw-text-opacity:1;color:rgb(233 213 255 / var(--tw-text-opacity, 1))}.text-rose-200{--tw-text-opacity:1;color:rgb(254 205 211 / var(--tw-text-opacity, 1))}.text-rose-300{--tw-text-opacity:1;color:rgb(253 164 175 / var(--tw-text-opacity, 1))}.text-rose-400{--tw-text-opacity:1;color:rgb(251 113 133 / var(--tw-text-opacity, 1))}.text-rose-500{--tw-text-opacity:1;color:rgb(244 63 94 / var(--tw-text-opacity, 1))}.text-sky-200{--tw-text-opacity:1;color:rgb(186 230 253 / var(--tw-text-opacity, 1))}.text-sky-300{--tw-text-opacity:1;color:rgb(125 211 252 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-white\/15{color:rgb(255 255 255 / 0.15)}.opacity-100{opacity:1}.opacity-45{opacity:0.45}.opacity-85{opacity:0.85}.opacity-90{opacity:0.9}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-\[0_0_10px_rgba\(244\2c 63\2c 94\2c 0\.65\)\]{--tw-shadow:0 0 10px rgba(244,63,94,0.65);--tw-shadow-colored:0 0 10px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-\[0_0_24px_\#fde047\]{--tw-shadow:0 0 24px #fde047;--tw-shadow-colored:0 0 24px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-\[0_4px_15px_rgba\(203\2c 213\2c 225\2c 0\.2\)\]{--tw-shadow:0 4px 15px rgba(203,213,225,0.2);--tw-shadow-colored:0 4px 15px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-\[0_4px_15px_rgba\(244\2c 63\2c 94\2c 0\.38\)\]{--tw-shadow:0 4px 15px rgba(244,63,94,0.38);--tw-shadow-colored:0 4px 15px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-\[0_8px_24px_rgba\(0\2c 0\2c 0\2c 0\.65\)\]{--tw-shadow:0 8px 24px rgba(0,0,0,0.65);--tw-shadow-colored:0 8px 24px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.outline-none{outline:2px solid transparent;outline-offset:2px}.blur-xl{--tw-blur:blur(24px);filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_0_15px_rgba\(254\2c 240\2c 138\2c 0\.5\)\]{--tw-drop-shadow:drop-shadow(0 0 15px rgba(254,240,138,0.5));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_10px_14px_rgba\(0\2c 0\2c 0\2c 0\.65\)\]{--tw-drop-shadow:drop-shadow(0 10px 14px rgba(0,0,0,0.65));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_4px_8px_rgba\(0\2c 0\2c 0\2c 0\.6\)\]{--tw-drop-shadow:drop-shadow(0 4px 8px rgba(0,0,0,0.6));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-200{transition-duration:200ms}.duration-300{transition-duration:300ms}.duration-500{transition-duration:500ms}.duration-700{transition-duration:700ms}.duration-75{transition-duration:75ms}.hover\:bg-\[\#1f2330\]:hover{--tw-bg-opacity:1;background-color:rgb(31 35 48 / var(--tw-bg-opacity, 1))}.hover\:bg-pink-400:hover{--tw-bg-opacity:1;background-color:rgb(244 114 182 / var(--tw-bg-opacity, 1))}.hover\:bg-pink-500\/30:hover{background-color:rgb(236 72 153 / 0.3)}.hover\:bg-white:hover{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.hover\:bg-white\/15:hover{background-color:rgb(255 255 255 / 0.15)}.hover\:from-rose-400:hover{--tw-gradient-from:#fb7185 var(--tw-gradient-from-position);--tw-gradient-to:rgb(251 113 133 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:to-pink-400:hover{--tw-gradient-to:#f472b6 var(--tw-gradient-to-position)}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.focus\:border-pink-400:focus{--tw-border-opacity:1;border-color:rgb(244 114 182 / var(--tw-border-opacity, 1))}.active\:scale-90:active{--tw-scale-x:.9;--tw-scale-y:.9;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:scale-\[0\.98\]:active{--tw-scale-x:0.98;--tw-scale-y:0.98;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:cursor-grabbing:active{cursor:grabbing}@media (min-width: 640px){.sm\:my-3{margin-top:0.75rem;margin-bottom:0.75rem}.sm\:h-\[365px\]{height:365px}.sm\:min-h-\[865px\]{min-height:865px}.sm\:rounded-\[36px\]{border-radius:36px}.sm\:text-\[13px\]{font-size:13px}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}}</style></head>
+<body>
+
+    <!-- Головний контейнер вертикального мобільного стилю -->
+    <div id="appShell" class="w-full max-w-[430px] min-h-screen sm:min-h-[865px] sm:my-3 sm:rounded-[36px] app-shell shadow-2xl border border-white/10 flex flex-col justify-between theme-night">
+        
+        <div class="film-grain"></div>
+
+        <!-- ВЕРХНЯ ПАНЕЛЬ: Таймер "Ми разом" + Керування -->
+        <div class="relative z-30 px-4 pt-3.5 pb-1 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-1.5">
+                <!-- Віджет таймера стосунків -->
+                <button id="openDateModalBtn" class="flex-1 bg-white/8 hover:bg-white/14 active:scale-[0.98] transition backdrop-blur-md px-3 py-1.5 rounded-2xl border border-white/10 flex items-center justify-between text-left cursor-pointer">
+                    <div class="flex items-center gap-2">
+                        <span class="text-sm">🗓️</span>
+                        <div>
+                            <div class="text-[10px] uppercase tracking-wider text-pink-300/90 font-bold">Ми разом уже</div>
+                            <div id="togetherTimerDisplay" class="text-xs font-extrabold text-white tabular-nums">Натисни, щоб обрати дату</div>
+                        </div>
+                    </div>
+                    <span class="text-[11px] text-gray-400 bg-white/10 px-1.5 py-0.5 rounded-lg">✎</span>
+                </button>
+
+                <!-- Кнопки: Атмосфера, Звук, Свій PNG, Зберегти назавжди -->
+                <div class="flex items-center gap-1">
+                    <button id="themeToggleBtn" title="Змінити атмосферу парку" class="w-8 h-8 rounded-xl bg-white/8 hover:bg-white/15 active:scale-90 transition border border-white/10 flex items-center justify-center text-xs backdrop-blur-md cursor-pointer">🌙</button>
+                    <button id="soundToggleBtn" title="Увімкнути/вимкнути звуки" class="w-8 h-8 rounded-xl bg-white/8 hover:bg-white/15 active:scale-90 transition border border-white/10 flex items-center justify-center text-xs backdrop-blur-md cursor-pointer">🔊</button>
+                    <label for="customPngInput" title="Завантажити свій малюнок PNG" class="w-8 h-8 rounded-xl bg-white/8 hover:bg-white/15 active:scale-90 transition border border-white/10 flex items-center justify-center text-xs backdrop-blur-md cursor-pointer">
+                        🖼️
+                    </label>
+                    <input type="file" id="customPngInput" accept="image/png,image/webp,image/jpeg" class="hidden">
+                    <button id="foreverModalBtn" title="Як зберегти сайт назавжди" class="w-8 h-8 rounded-xl bg-pink-500/20 hover:bg-pink-500/30 active:scale-90 transition border border-pink-400/30 flex items-center justify-center text-xs backdrop-blur-md cursor-pointer">
+                        ♾️
+                    </button>
+                </div>
+            </div>
+
+            <!-- Міні-лічильник теплих дій (зберігається в localStorage назавжди) -->
+            <div class="flex items-center justify-between bg-black/30 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-white/5 text-[10.5px] text-gray-300 font-bold">
+                <span title="Всього обіймів">🤍 Обіймів: <b id="statHugs" class="text-white">0</b></span>
+                <span class="text-white/15">|</span>
+                <span title="Цьомів у губки">💋 В губки: <b id="statKisses" class="text-rose-300">0</b></span>
+                <span class="text-white/15">|</span>
+                <span title="Погладжувань">🐾 Гладж.: <b id="statPats" class="text-amber-200">49</b></span>
+                <span class="text-white/15">|</span>
+                <span title="Рекорд у грі">🏆 Рекорд: <b id="statBestGame" class="text-sky-300">0</b></span>
+            </div>
+        </div>
+
+        <!-- СЦЕНА НІЧНОГО ПАРКУ ТА ІНТЕРАКТИВНИЙ ПЕРСОНАЖ -->
+        <div class="relative w-full h-[345px] sm:h-[365px] flex flex-col items-center justify-end overflow-hidden" id="parkStage">
+            
+            <!-- Зірки та пилинки -->
+            <div id="starsContainer" class="absolute inset-0 pointer-events-none"><div class="star-twinkle" style="position: absolute; left: 62.6104%; top: 63.4182%; --twinkle-dur: 4.631110799253834s; animation-delay: 0.0691219s;"><svg width="10.899216643904376" height="10.899216643904376" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 87.8098%; top: 59.8055%; --twinkle-dur: 4.6186664741409s; animation-delay: 2.78452s; width: 2.02582px; height: 2.02582px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 99.4413%; top: 8.74941%; --twinkle-dur: 3.5568146888279286s; animation-delay: 0.665849s; width: 4.30624px; height: 4.30624px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 23.1585%; top: 32.6457%; --twinkle-dur: 4.3320541752631705s; animation-delay: 1.54369s; width: 3.21929px; height: 3.21929px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 25.898%; top: 9.9185%; --twinkle-dur: 4.138669090221851s; animation-delay: 0.0264317s; width: 3.63705px; height: 3.63705px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 46.1014%; top: 3.37242%; --twinkle-dur: 3.1419391152949467s; animation-delay: 0.568733s; width: 2.81727px; height: 2.81727px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 92.8611%; top: 75.0687%; --twinkle-dur: 2.992253076902496s; animation-delay: 0.983708s; width: 2.67314px; height: 2.67314px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 33.6761%; top: 71.6633%; --twinkle-dur: 2.1053821371972856s; animation-delay: 1.40971s; width: 4.06714px; height: 4.06714px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 5.73192%; top: 40.0641%; --twinkle-dur: 2.2829594454240034s; animation-delay: 0.530187s;"><svg width="7.559681826200745" height="7.559681826200745" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 75.6234%; top: 9.26011%; --twinkle-dur: 2.455737373808655s; animation-delay: 1.51187s; width: 1.94302px; height: 1.94302px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 18.6264%; top: 70.8985%; --twinkle-dur: 2.294584988141305s; animation-delay: 2.97935s; width: 3.77373px; height: 3.77373px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 52.6255%; top: 41.0403%; --twinkle-dur: 4.337910016954849s; animation-delay: 0.371776s; width: 2.08077px; height: 2.08077px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 86.8175%; top: 14.3894%; --twinkle-dur: 3.1174590479417033s; animation-delay: 2.87562s; width: 3.86188px; height: 3.86188px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 73.5185%; top: 62.7994%; --twinkle-dur: 4.229026480748751s; animation-delay: 2.27754s; width: 4.18286px; height: 4.18286px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 17.1262%; top: 50.8201%; --twinkle-dur: 2.511669322770501s; animation-delay: 2.58235s;"><svg width="7.458082641859287" height="7.458082641859287" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 87.8757%; top: 54.4634%; --twinkle-dur: 2.6866313148941137s; animation-delay: 0.942449s; width: 3.94489px; height: 3.94489px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 90.1801%; top: 36.774%; --twinkle-dur: 3.108773388072513s; animation-delay: 0.288224s; width: 2.02643px; height: 2.02643px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 58.8053%; top: 21.3033%; --twinkle-dur: 3.3659541460383093s; animation-delay: 1.78154s; width: 2.99196px; height: 2.99196px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 52.0433%; top: 31.0997%; --twinkle-dur: 4.002223294386953s; animation-delay: 0.377792s; width: 3.67479px; height: 3.67479px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 79.1722%; top: 70.1062%; --twinkle-dur: 4.692040192356552s; animation-delay: 2.07566s; width: 1.96778px; height: 1.96778px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 30.1423%; top: 12.3059%; --twinkle-dur: 2.444084791677995s; animation-delay: 0.307988s;"><svg width="15.577410653264037" height="15.577410653264037" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 13.9171%; top: 60.5583%; --twinkle-dur: 4.046726871456035s; animation-delay: 0.901647s; width: 3.7907px; height: 3.7907px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 9.84308%; top: 48.7876%; --twinkle-dur: 2.0305932457495546s; animation-delay: 1.56085s;"><svg width="7.994036042158742" height="7.994036042158742" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 52.34%; top: 61.6362%; --twinkle-dur: 3.581705234383405s; animation-delay: 0.900487s; width: 2.86996px; height: 2.86996px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 52.9025%; top: 44.6379%; --twinkle-dur: 2.3054866459080756s; animation-delay: 1.1649s; width: 4.25668px; height: 4.25668px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 21.8952%; top: 35.3084%; --twinkle-dur: 3.2273082842827554s; animation-delay: 2.03131s; width: 2.26274px; height: 2.26274px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 95.1615%; top: 41.1141%; --twinkle-dur: 4.627946584198444s; animation-delay: 1.89417s; width: 3.57643px; height: 3.57643px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 7.85986%; top: 40.7205%; --twinkle-dur: 3.1432417391725487s; animation-delay: 0.402233s; width: 4.0154px; height: 4.0154px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 89.1851%; top: 73.562%; --twinkle-dur: 4.532601238333319s; animation-delay: 1.44381s; width: 1.60336px; height: 1.60336px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 19.9757%; top: 43.1196%; --twinkle-dur: 3.5477022478978517s; animation-delay: 1.43047s; width: 2.75677px; height: 2.75677px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 33.6284%; top: 62.492%; --twinkle-dur: 3.7042034115172795s; animation-delay: 0.507558s; width: 3.6679px; height: 3.6679px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 37.8155%; top: 26.6761%; --twinkle-dur: 4.455361247654708s; animation-delay: 1.50492s; width: 2.9221px; height: 2.9221px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 68.9316%; top: 77.9559%; --twinkle-dur: 2.6335282912906384s; animation-delay: 2.42455s; width: 3.30141px; height: 3.30141px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 50.9663%; top: 19.1323%; --twinkle-dur: 4.718496898945338s; animation-delay: 1.67799s; width: 2.31183px; height: 2.31183px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 58.6526%; top: 34.0656%; --twinkle-dur: 2.659724337908191s; animation-delay: 1.7466s; width: 4.22872px; height: 4.22872px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 71.351%; top: 6.31676%; --twinkle-dur: 3.446899034692081s; animation-delay: 0.817652s; width: 2.12833px; height: 2.12833px; border-radius: 50%; background-color: rgb(226, 232, 240); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 56.7032%; top: 52.1109%; --twinkle-dur: 4.943301578570209s; animation-delay: 0.38852s; width: 1.546px; height: 1.546px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 85.4972%; top: 21.3945%; --twinkle-dur: 3.6571672783023326s; animation-delay: 2.69111s;"><svg width="12.54658723822619" height="12.54658723822619" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 71.9271%; top: 13.4943%; --twinkle-dur: 4.904096742655448s; animation-delay: 0.492617s;"><svg width="5.597020840162841" height="5.597020840162841" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div><div class="star-twinkle" style="position: absolute; left: 36.3716%; top: 13.5842%; --twinkle-dur: 2.1529583583873024s; animation-delay: 0.550783s; width: 2.06264px; height: 2.06264px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 67.2474%; top: 50.1298%; --twinkle-dur: 2.77541242885445s; animation-delay: 1.49533s; width: 3.47964px; height: 3.47964px; border-radius: 50%; background-color: rgb(254, 249, 195); box-shadow: rgba(254, 249, 195, 0.8) 0px 0px 6px;"></div><div class="star-twinkle" style="position: absolute; left: 35.2157%; top: 33.1674%; --twinkle-dur: 2.302507678685277s; animation-delay: 0.0853592s;"><svg width="15.154036176222656" height="15.154036176222656" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"></path></svg></div></div>
+
+            <!-- Місяць / Сонце залежно від теми -->
+            <div id="celestialBody" class="absolute top-3 right-7 w-11 h-11 pointer-events-none opacity-90 transition-all duration-700"><svg viewBox="0 0 60 60" class="w-full h-full drop-shadow-[0_0_15px_rgba(254,240,138,0.5)]"><path d="M36 8 A22 22 0 1 0 52 42 A18 18 0 1 1 36 8 Z" fill="#fef08a"></path></svg></div>
+
+            <!-- ЖИВИЙ БАБЛ ІЗ РЕПЛІКАМИ (можна натиснути для нової фрази) -->
+            <button id="speechBubble" class="speech-bubble opacity-100 scale-100 absolute top-2 left-1/2 -translate-x-1/2 z-30 max-w-[90%] bg-[#181b24]/94 hover:bg-[#1f2330] active:scale-95 backdrop-blur-md border border-pink-400/40 px-4 py-2 rounded-2xl shadow-[0_8px_24px_rgba(0,0,0,0.65)] text-center cursor-pointer">
+                <p id="speechBubbleText" class="text-xs sm:text-[13px] font-extrabold text-pink-100 leading-snug">Zzz... Принцеска задрімала під ліхтарем... 🌙</p>
+            </button>
+
+            <!-- Доріжка парку в перспективі -->
+            <div class="absolute bottom-0 w-full h-32 pointer-events-none">
+                <svg viewBox="0 0 400 140" preserveAspectRatio="none" class="w-full h-full">
+                    <ellipse cx="45" cy="105" rx="115" ry="50" fill="#14171f" opacity="0.85"></ellipse>
+                    <ellipse cx="355" cy="105" rx="115" ry="50" fill="#14171f" opacity="0.85"></ellipse>
+                    <polygon points="150,18 250,18 360,140 40,140" fill="url(#pathGrad)"></polygon>
+                    <defs>
+                        <linearGradient id="pathGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#2c303c" stop-opacity="0.35"></stop>
+                            <stop offset="100%" stop-color="#484d5e" stop-opacity="0.8"></stop>
+                        </linearGradient>
+                    </defs>
+                </svg>
+            </div>
+
+            <!-- Лівий ліхтар -->
+            <div class="absolute left-4 bottom-10 w-24 h-44 flex flex-col items-center pointer-events-none">
+                <div class="w-6 h-8 bg-[#fef9c3] rounded-t-md shadow-[0_0_24px_#fde047] z-10 border-2 border-[#1f2229]"></div>
+                <div class="w-24 h-32 lamp-glow -mt-2"></div>
+                <div class="w-1.5 h-26 bg-[#181a20] -mt-28 rounded-full"></div>
+            </div>
+
+            <!-- Правий ліхтар -->
+            <div class="absolute right-4 bottom-10 w-24 h-44 flex flex-col items-center pointer-events-none">
+                <div class="w-6 h-8 bg-[#fef9c3] rounded-t-md shadow-[0_0_24px_#fde047] z-10 border-2 border-[#1f2229]"></div>
+                <div class="w-24 h-32 lamp-glow -mt-2"></div>
+                <div class="w-1.5 h-26 bg-[#181a20] -mt-28 rounded-full"></div>
+            </div>
+
+            <!-- Контейнер літаючих сердечок, ноток та міні-гри -->
+            <div id="heartsContainer" class="absolute inset-0 overflow-hidden pointer-events-none"><div class="floating-heart" style="left: 54%; top: 28%; font-size: 26.8499px; --drift-x: -42.180128634440706px; --rot-start: 8.953846649521765deg; --rot-end: 15.499679896812403deg; --dur: 2.2554923489532985s;">💤</div><div class="floating-heart" style="left: 64.2735%; top: 54.3919%; font-size: 17.9947px; --drift-x: 11.10811840215726px; --rot-start: 7.982492423115834deg; --rot-end: 25.078054649228072deg; --dur: 1.737178863224024s;">🤍</div><div class="floating-heart" style="left: 32.6809%; top: 58.0388%; font-size: 17.3619px; --drift-x: -33.35770777733514px; --rot-start: -8.464949472781838deg; --rot-end: -11.516033310086334deg; --dur: 1.9421771441212647s;">❤️</div></div>
+
+            <!-- Індикатор міні-гри -->
+            <div id="gameHud" class="hidden absolute top-2 left-1/2 -translate-x-1/2 z-30 bg-rose-500/95 text-white text-xs font-extrabold px-3.5 py-1 rounded-full shadow-lg flex items-center gap-2">
+                <span>Лови сердечка! 💕</span>
+                <span id="gameScoreBadge" class="bg-black/30 px-2 py-0.5 rounded-full">0</span>
+                <span id="gameTimeBadge" class="bg-white/20 px-1.5 py-0.5 rounded-full text-[11px]">20с</span>
+            </div>
+
+            <!-- ІНТЕРАКТИВНИЙ ПЕРСОНАЖ (touch-action: none для плавного погладжування пальцем!) -->
+            <div id="characterWrapper" class="relative z-20 mb-2 touch-none" style="touch-action: none;">
+                
+                <!-- Тепле сяйво навколо -->
+                <div id="loveAura" class="absolute inset-2 rounded-full bg-pink-500/25 blur-xl opacity-45 transition-all duration-500 pointer-events-none" style="opacity: 0.8; transform: scale(1.25);"></div>
+
+                <!-- Напівпрозора ручка, яка слідує за пальцем при погладжуванні -->
+                <div id="pettingHand" class="absolute text-3xl opacity-85 z-40 pointer-events-none drop-shadow-[0_4px_8px_rgba(0,0,0,0.6)] -translate-x-1/2 -translate-y-1/2 transition-transform duration-75 hidden" style="left: 78.8px; top: 61.6px; transform: translate(-50%, -50%) rotate(-5.46577deg);">
+                    🤚
+                </div>
+
+                <!-- ЗОНА 1: ГОЛОВА (погладжування пальцем/курсором) -->
+                <div id="headPetZone" class="absolute top-3 left-1/2 -translate-x-1/2 w-24 h-16 rounded-t-full z-30 cursor-grab active:cursor-grabbing" title="Поводь пальцем по голівці, щоб погладити 🐾"></div>
+
+                <!-- ЗОНА 2: ХВОСТИКИ (тап по лівому або правому хвостику) -->
+                <div id="leftPigtailZone" class="absolute top-24 left-4 w-10 h-16 rounded-full z-30 cursor-pointer" title="Торкнутися хвостика 🎀"></div>
+                <div id="rightPigtailZone" class="absolute top-24 right-4 w-10 h-16 rounded-full z-30 cursor-pointer" title="Торкнутися хвостика 🎀"></div>
+
+                <!-- ЗОНА 3: ЩІЧКИ (погладжування або тап по щічках) -->
+                <div id="leftCheekZone" class="absolute top-19 left-11 w-8 h-10 rounded-full z-30 cursor-pointer" title="Погладити щічку 💕"></div>
+                <div id="rightCheekZone" class="absolute top-19 right-11 w-8 h-10 rounded-full z-30 cursor-pointer" title="Погладити щічку 💕"></div>
+
+                <!-- ЗОНА 4: ГУБКИ (тап прямо по губках для цьомчика в губки!) -->
+                <div id="lipsKissZone" class="absolute top-22 left-1/2 -translate-x-1/2 w-10 h-8 rounded-full z-40 cursor-pointer" title="Цьомнути принцеску в губки 💋"></div>
+
+                <!-- ЗОНА 5: РУЧКИ (тап по ручках, щоб покружляти в танці) -->
+                <div id="leftArmZone" class="absolute bottom-10 left-8 w-8 h-14 rounded-full z-30 cursor-pointer" title="Взяти за ручку і покружляти 💃"></div>
+                <div id="rightArmZone" class="absolute bottom-10 right-8 w-8 h-14 rounded-full z-30 cursor-pointer" title="Взяти за ручку і покружляти 💃"></div>
+
+                <!-- ЗОНА 6: ТІЛО / ОБІЙМИ (тап по кофтинці) -->
+                <div id="bodyHugZone" class="absolute bottom-11 left-1/2 -translate-x-1/2 w-14 h-11 rounded-xl z-30 cursor-pointer" title="Обійняти принцеску 🤍"></div>
+
+                <!-- ЗОНА 7: ЖИВОТИК (проведення пальцем / лоскотання) -->
+                <div id="bellyTickleZone" class="absolute bottom-4 left-1/2 -translate-x-1/2 w-16 h-8 rounded-xl z-30 cursor-pointer" title="Полоскотати животик 😆"></div>
+
+                <!-- Альтернативний кастомний PNG -->
+                <div id="customPngContainer" class="hidden relative w-48 h-56 flex items-end justify-center">
+                    <img id="customPngImg" src="" alt="Персонаж" class="max-h-full max-w-full object-contain chibi-breathe drop-shadow-[0_10px_14px_rgba(0,0,0,0.65)]">
+                    <button id="resetSvgBtn" class="absolute top-0 right-0 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded-full border border-white/20 z-40">Повернути чібі</button>
+                </div>
+
+                <!-- СТРУНКИЙ SVG ПЕРСОНАЖ ЗА ФОТОГРАФІЯМИ КОРИСТУВАЧКИ -->
+                <svg id="chibiSvg" viewBox="0 0 220 270" class="w-48 h-56 drop-shadow-[0_10px_14px_rgba(0,0,0,0.65)] chibi-sleep">
+                    <defs>
+                        <radialGradient id="eyeGrad" cx="50%" cy="42%" r="55%">
+                            <stop offset="0%" stop-color="#3b261d"></stop>
+                            <stop offset="65%" stop-color="#1d110c"></stop>
+                            <stop offset="100%" stop-color="#0e0805"></stop>
+                        </radialGradient>
+                        <radialGradient id="blushGrad" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="#fb7185" stop-opacity="0.92"></stop>
+                            <stop offset="100%" stop-color="#fb7185" stop-opacity="0"></stop>
+                        </radialGradient>
+                    </defs>
+
+                    <!-- Тінь під черевичками -->
+                    <ellipse cx="110" cy="256" rx="26" ry="5.5" fill="#090a0f" opacity="0.55"></ellipse>
+
+                    <!-- СТРУНКІ НІЖКИ, ГОЛЬФИКИ ТА ЧЕРЕВИЧКИ -->
+                    <g id="legs">
+                        <!-- Ліва ніжка -->
+                        <rect x="97.5" y="218" width="9" height="27" rx="4.5" fill="#f3cbb8" stroke="#1e1410" stroke-width="2.4"></rect>
+                        <!-- Білий гольфик -->
+                        <rect x="97.5" y="232" width="9" height="13" fill="#f8fafc" stroke="#1e1410" stroke-width="2.2"></rect>
+                        <line x1="97.5" y1="235" x2="106.5" y2="235" stroke="#f43f5e" stroke-width="1.3"></line>
+                        <!-- Черевичок -->
+                        <path d="M91 247 C91 242, 108 242, 108 249 L108 254 L91 254 Z" fill="#1e222d" stroke="#0f1117" stroke-width="2.4" stroke-linejoin="round"></path>
+                        <line x1="91" y1="251.5" x2="108" y2="251.5" stroke="#94a3b8" stroke-width="1.5"></line>
+
+                        <!-- Права ніжка -->
+                        <rect x="113.5" y="218" width="9" height="27" rx="4.5" fill="#f3cbb8" stroke="#1e1410" stroke-width="2.4"></rect>
+                        <!-- Білий гольфик -->
+                        <rect x="113.5" y="232" width="9" height="13" fill="#f8fafc" stroke="#1e1410" stroke-width="2.2"></rect>
+                        <line x1="113.5" y1="235" x2="122.5" y2="235" stroke="#f43f5e" stroke-width="1.3"></line>
+                        <!-- Черевичок -->
+                        <path d="M112 247 C112 242, 129 242, 129 249 L129 254 L112 254 Z" fill="#1e222d" stroke="#0f1117" stroke-width="2.4" stroke-linejoin="round"></path>
+                        <line x1="112" y1="251.5" x2="129" y2="251.5" stroke="#94a3b8" stroke-width="1.5"></line>
+                    </g>
+
+                    <!-- ТЕНДІТНЕ ТІЛО: СПІДНИЧКА, ТЕМНИЙ ТОП ТА СІРА ЗІП-ХУДІ -->
+                    <g id="torso">
+                        <!-- Шийка -->
+                        <rect x="104.5" y="146" width="11" height="14" rx="4" fill="#f3cbb8" stroke="#1e1410" stroke-width="2.4"></rect>
+
+                        <!-- Акуратна темна спідничка -->
+                        <path d="M93.5 203 L126.5 203 L131.5 221 L88.5 221 Z" fill="#1e222d" stroke="#111319" stroke-width="2.4" stroke-linejoin="round"></path>
+                        <line x1="103" y1="205" x2="101" y2="220" stroke="#334155" stroke-width="1.5"></line>
+                        <line x1="117" y1="205" x2="119" y2="220" stroke="#334155" stroke-width="1.5"></line>
+
+                        <!-- Темний топ усередині -->
+                        <path d="M95.5 158 L124.5 158 L125.5 205 L94.5 205 Z" fill="#2c1d18" stroke="#14151a" stroke-width="2.3" stroke-linejoin="round"></path>
+                        <path d="M100 158 Q110 165 120 158 L120 172 Q110 175 100 172 Z" fill="#f3cbb8"></path>
+
+                        <!-- Сіра зіп-худі (розстебнута по центру) -->
+                        <path d="M91.5 158 C88.5 168, 89.5 188, 91.5 206 L104 206 L103 158 Z" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linejoin="round"></path>
+                        <path d="M128.5 158 C131.5 168, 130.5 188, 128.5 206 L116 206 L117 158 Z" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linejoin="round"></path>
+
+                        <!-- Комірці худі -->
+                        <path d="M92.5 158 C96.5 152, 102 154, 103 163 L97.5 169 Z" fill="#e2e8f0" stroke="#1e293b" stroke-width="2" stroke-linejoin="round"></path>
+                        <path d="M127.5 158 C123.5 152, 118 154, 117 163 L122.5 169 Z" fill="#e2e8f0" stroke="#1e293b" stroke-width="2" stroke-linejoin="round"></path>
+
+                        <!-- Блискавка -->
+                        <line x1="104" y1="163" x2="104" y2="205" stroke="#64748b" stroke-width="1.5" stroke-dasharray="2.5 1.5"></line>
+                        <line x1="116" y1="163" x2="116" y2="205" stroke="#64748b" stroke-width="1.5" stroke-dasharray="2.5 1.5"></line>
+                        <rect x="114.5" y="192" width="3" height="5.5" rx="1" fill="#94a3b8" stroke="#1e293b" stroke-width="1"></rect>
+
+                        <!-- Шнурочки -->
+                        <path d="M99 166 Q98 178 99 186" fill="none" stroke="#f8fafc" stroke-width="1.8" stroke-linecap="round"></path>
+                        <path d="M121 166 Q122 178 121 186" fill="none" stroke="#f8fafc" stroke-width="1.8" stroke-linecap="round"></path>
+                    </g>
+
+                    <!-- РУЧКИ: 1. Звичайні -->
+                    <g id="armsNormal">
+                        <path d="M90.5 161 C81.5 173, 80.5 190, 85.5 199 C88.5 203, 92.5 199, 92.5 193 L92.5 172" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>
+                        <circle cx="88" cy="199" r="3.8" fill="#f3cbb8" stroke="#1e1410" stroke-width="2"></circle>
+                        <path d="M129.5 161 C138.5 173, 139.5 190, 134.5 199 C131.5 203, 127.5 199, 127.5 193 L127.5 172" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>
+                        <circle cx="132" cy="199" r="3.8" fill="#f3cbb8" stroke="#1e1410" stroke-width="2"></circle>
+                    </g>
+
+                    <!-- РУЧКИ: 2. Обійми -->
+                    <g id="armsHug" class="hidden">
+                        <path d="M90.5 162 C82.5 178, 94.5 191, 114 186 C118 185, 119 192, 114 194 C92.5 199, 78.5 187, 84.5 166" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"></path>
+                        <path d="M129.5 162 C137.5 178, 125.5 191, 106 186 C102 185, 101 192, 106 194 C127.5 199, 141.5 187, 135.5 166" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"></path>
+                    </g>
+
+                    <!-- РУЧКИ: 3. Підняті вгору (танцює / сміється від лоскоту) -->
+                    <g id="armsUp" class="hidden">
+                        <path d="M90.5 161 C78 158, 71 146, 75 136 C77 132, 82 134, 81 140 C79 147, 84 153, 91 156" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"></path>
+                        <circle cx="77" cy="135" r="3.8" fill="#f3cbb8" stroke="#1e1410" stroke-width="2"></circle>
+                        <path d="M129.5 161 C142 158, 149 146, 145 136 C143 132, 138 134, 139 140 C141 147, 136 153, 129 156" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"></path>
+                        <circle cx="143" cy="135" r="3.8" fill="#f3cbb8" stroke="#1e1410" stroke-width="2"></circle>
+                    </g>
+
+                    <!-- РУЧКИ: 4. Співає з мікрофоном (Жадан і Собаки) -->
+                    <g id="armsSing" class="hidden">
+                        <path d="M90.5 161 C79 164, 72 153, 74 143 C75 139, 80 140, 80 145 C79 152, 84 157, 91 157" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"></path>
+                        <circle cx="76.5" cy="141.5" r="3.8" fill="#f3cbb8" stroke="#1e1410" stroke-width="2"></circle>
+                        <path d="M129.5 161 C138 172, 128 183, 117 176" fill="none" stroke="#cbd5e1" stroke-width="7.5" stroke-linecap="round"></path>
+                        <path d="M129.5 161 C138 172, 128 183, 117 176" fill="none" stroke="#1e293b" stroke-width="2.4" stroke-linecap="round"></path>
+                        <g transform="translate(113, 173) rotate(-25)">
+                            <rect x="-2" y="0" width="4" height="13" rx="1.5" fill="#334155" stroke="#0f172a" stroke-width="1.5"></rect>
+                            <circle cx="0" cy="-2" r="4.5" fill="#94a3b8" stroke="#0f172a" stroke-width="1.5"></circle>
+                            <line x1="-4" y1="-2" x2="4" y2="-2" stroke="#475569" stroke-width="1"></line>
+                        </g>
+                        <circle cx="116" cy="176" r="3.8" fill="#f3cbb8" stroke="#1e1410" stroke-width="2"></circle>
+                    </g>
+
+                    <!-- ГОЛОВА + ДВА МАЛЕНЬКІ ХВОСТИКИ + ДВІ ЗАКОЛКИ-ЗІРОЧКИ -->
+                    <g id="headGroup" style="transform: rotate(0deg);">
+                        <!-- Лівий маленький хвилястий хвостик -->
+                        <g id="leftPigtailGroup" class="pigtail-left">
+                            <circle cx="66" cy="134" r="3.5" fill="#1e293b"></circle>
+                            <path d="M65 135 C52 140, 48 156, 54 167 C57 173, 51 180, 58 184 C65 187, 71 178, 70 166 C69 155, 69 143, 65 135 Z" fill="#3a2820" stroke="#1e1410" stroke-width="2.6" stroke-linejoin="round"></path>
+                            <path d="M59 144 C54 154, 60 166, 58 176" fill="none" stroke="#573d31" stroke-width="1.8" stroke-linecap="round"></path>
+                        </g>
+
+                        <!-- Правий маленький хвилястий хвостик -->
+                        <g id="rightPigtailGroup" class="pigtail-right">
+                            <circle cx="154" cy="134" r="3.5" fill="#1e293b"></circle>
+                            <path d="M155 135 C168 140, 172 156, 166 167 C163 173, 169 180, 162 184 C155 187, 149 178, 150 166 C151 155, 151 143, 155 135 Z" fill="#3a2820" stroke="#1e1410" stroke-width="2.6" stroke-linejoin="round"></path>
+                            <path d="M161 144 C166 154, 160 166, 162 176" fill="none" stroke="#573d31" stroke-width="1.8" stroke-linecap="round"></path>
+                        </g>
+
+                        <!-- Вушка та сережки -->
+                        <circle cx="67" cy="112" r="6.5" fill="#f3cbb8" stroke="#1e1410" stroke-width="2.5"></circle>
+                        <circle cx="67" cy="117" r="1.8" fill="#fbbf24"></circle>
+                        <circle cx="153" cy="112" r="6.5" fill="#f3cbb8" stroke="#1e1410" stroke-width="2.5"></circle>
+                        <circle cx="153" cy="117" r="1.8" fill="#fbbf24"></circle>
+
+                        <!-- Овал обличчя -->
+                        <path d="M68 98 C68 62, 152 62, 152 98 C152 131, 134 148, 110 148 C86 148, 68 131, 68 98 Z" fill="#f6d3c1" stroke="#1e1410" stroke-width="2.8"></path>
+
+                        <!-- Рум'янець на щічках -->
+                        <ellipse id="blushLeft" cx="82" cy="119" rx="11.5" ry="6.5" fill="url(#blushGrad)" opacity="0.97"></ellipse>
+                        <ellipse id="blushRight" cx="138" cy="119" rx="11.5" ry="6.5" fill="url(#blushGrad)" opacity="0.97"></ellipse>
+                        <g id="blushLines" opacity="0.95" stroke="#e11d48" stroke-width="1.6" stroke-linecap="round">
+                            <line x1="78" y1="117" x2="80.5" y2="121"></line>
+                            <line x1="83" y1="117" x2="85.5" y2="121"></line>
+                            <line x1="134" y1="117" x2="136.5" y2="121"></line>
+                            <line x1="139" y1="117" x2="141.5" y2="121"></line>
+                        </g>
+
+                        <!-- Твої родимки: на правій щічці та під губою на підборідді -->
+                        <circle cx="141" cy="113" r="1.5" fill="#3b261d"></circle>
+                        <circle cx="104" cy="140" r="1.3" fill="#3b261d"></circle>
+
+                        <!-- Брови -->
+                        <path d="M80 93 Q89 89.5 97 93" fill="none" stroke="#2d1e18" stroke-width="2.2" stroke-linecap="round"></path>
+                        <path d="M123 93 Q131 89.5 140 93" fill="none" stroke="#2d1e18" stroke-width="2.2" stroke-linecap="round"></path>
+
+                        <!-- ОЧІ: 1. Звичайні великі з блисками -->
+                        <g id="eyesNormal" class="hidden">
+                            <ellipse cx="89" cy="107" rx="10.5" ry="12" fill="url(#eyeGrad)" stroke="#140d0a" stroke-width="1.8"></ellipse>
+                            <circle cx="85.5" cy="102.5" r="3.8" fill="#ffffff"></circle>
+                            <circle cx="92.5" cy="110.5" r="2" fill="#ffffff" opacity="0.9"></circle>
+                            <path d="M83 114.5 Q89 117 95 114.5" fill="none" stroke="#9a6b56" stroke-width="1.6" stroke-linecap="round"></path>
+
+                            <ellipse cx="131" cy="107" rx="10.5" ry="12" fill="url(#eyeGrad)" stroke="#140d0a" stroke-width="1.8"></ellipse>
+                            <circle cx="127.5" cy="102.5" r="3.8" fill="#ffffff"></circle>
+                            <circle cx="134.5" cy="110.5" r="2" fill="#ffffff" opacity="0.9"></circle>
+                            <path d="M125 114.5 Q131 117 137 114.5" fill="none" stroke="#9a6b56" stroke-width="1.6" stroke-linecap="round"></path>
+                        </g>
+
+                        <!-- ОЧІ: 1b. Моргання -->
+                        <g id="eyesBlink" class="hidden">
+                            <path d="M79 107 L99 107" stroke="#1e1410" stroke-width="2.8" stroke-linecap="round"></path>
+                            <path d="M121 107 L141 107" stroke="#1e1410" stroke-width="2.8" stroke-linecap="round"></path>
+                        </g>
+
+                        <!-- ОЧІ: 2. Щасливі котячі дужки ^ ^ -->
+                        <g id="eyesHappy" class="hidden">
+                            <path d="M79 109 Q89 97 99 109" fill="none" stroke="#1e1410" stroke-width="3.2" stroke-linecap="round"></path>
+                            <path d="M121 109 Q131 97 141 109" fill="none" stroke="#1e1410" stroke-width="3.2" stroke-linecap="round"></path>
+                        </g>
+
+                        <!-- ОЧІ: 3. Очі-сердечка (при цьомі в губки!) -->
+                        <g id="eyesHearts" class="hidden">
+                            <path d="M89 114 C89 114, 79 107, 79 101 C79 97, 84 95, 89 100 C94 95, 99 97, 99 101 C99 107, 89 114, 89 114 Z" fill="#f43f5e" stroke="#be123c" stroke-width="1.5"></path>
+                            <path d="M131 114 C131 114, 121 107, 121 101 C121 97, 126 95, 131 100 C136 95, 141 97, 141 101 C141 107, 131 114, 131 114 Z" fill="#f43f5e" stroke="#be123c" stroke-width="1.5"></path>
+                        </g>
+
+                        <!-- ОЧІ: 4. Зажмурені > < (при лоскоті або хвостиках) -->
+                        <g id="eyesKiss" class="hidden">
+                            <path d="M80 103 L96 108 L80 113" fill="none" stroke="#1e1410" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                            <path d="M140 103 L124 108 L140 113" fill="none" stroke="#1e1410" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                        </g>
+
+                        <!-- ОЧІ: 5. Сплячі вії -->
+                        <g id="eyesSleep" class="">
+                            <path d="M79 108 Q89 114 99 108" fill="none" stroke="#1e1410" stroke-width="2.6" stroke-linecap="round"></path>
+                            <path d="M121 108 Q131 114 141 108" fill="none" stroke="#1e1410" stroke-width="2.6" stroke-linecap="round"></path>
+                        </g>
+
+                        <!-- Носик -->
+                        <path d="M108.5 115.5 Q110 117 111.5 115.5" fill="none" stroke="#b98672" stroke-width="1.8" stroke-linecap="round"></path>
+
+                        <!-- ГУБКИ / РОТИКИ -->
+                        <!-- 1. Милі рожеві губки (базові) -->
+                        <g id="mouthNormal" class="hidden">
+                            <path d="M104.5 126.5 Q107.5 124.8 110 126 Q112.5 124.8 115.5 126.5 Q110 130.5 104.5 126.5 Z" fill="#f43f5e" fill-opacity="0.7" stroke="#3b261d" stroke-width="1.7" stroke-linejoin="round"></path>
+                        </g>
+                        
+                        <!-- 2. Щасливий сміх -->
+                        <g id="mouthHappy" class="hidden">
+                            <path d="M102.5 125 Q110 135.5 117.5 125 Z" fill="#fb7185" stroke="#3b261d" stroke-width="2" stroke-linejoin="round"></path>
+                        </g>
+
+                        <!-- 3. Губки бантиком "3" для цьомчика в губки! -->
+                        <g id="mouthPucker" class="hidden">
+                            <path d="M107.5 123.5 C112.5 123.5, 112.5 126.8, 109 127 C112.5 127.2, 112.5 130.5, 107.5 130.5" fill="none" stroke="#e11d48" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+                        </g>
+
+                        <!-- 4. Сплячий ротик -->
+                        <ellipse id="mouthKiss" class="" cx="110" cy="127.5" rx="3.5" ry="4.2" fill="#fb7185" stroke="#3b261d" stroke-width="1.9"></ellipse>
+
+                        <!-- Слід від поцілунку на щічці -->
+                        <g id="kissMark" class="hidden" transform="translate(133, 108) rotate(14) scale(0.85)">
+                            <path d="M0 4 C2 0, 7 0, 9 3 C11 0, 16 0, 18 4 C15 7, 11 7, 9 5 C7 7, 3 7, 0 4 Z" fill="#f43f5e"></path>
+                            <path d="M1 5 C5 9, 13 9, 17 5 C13 11, 5 11, 1 5 Z" fill="#e11d48"></path>
+                        </g>
+
+                        <!-- ПЕРЕДНЄ ВОЛОССЯ ТА ДВІ СРІБЛЯСТІ ЗАКОЛКИ-ЗІРОЧКИ -->
+                        <g id="hairFront">
+                            <path d="M63 106 C59 64, 85 50, 110 50 C135 50, 161 64, 157 106 C155 116, 152 122, 149 125 C150 105, 144 85, 131 77 C122 84, 114 85, 110 77 C106 85, 98 84, 89 77 C76 85, 70 105, 71 125 C68 122, 65 116, 63 106 Z" fill="#3a2820" stroke="#1e1410" stroke-width="2.8" stroke-linejoin="round"></path>
+
+                            <path d="M70 110 C68 122, 71 134, 76 140" fill="none" stroke="#3a2820" stroke-width="3.2" stroke-linecap="round"></path>
+                            <path d="M150 110 C152 122, 149 134, 144 140" fill="none" stroke="#3a2820" stroke-width="3.2" stroke-linecap="round"></path>
+
+                            <path d="M86 61 Q98 56 105 61" fill="none" stroke="#684a3c" stroke-width="2.5" stroke-linecap="round" opacity="0.7"></path>
+                            <path d="M115 61 Q124 56 135 61" fill="none" stroke="#684a3c" stroke-width="2.5" stroke-linecap="round" opacity="0.7"></path>
+
+                            <!-- Ліва срібляста заколка-зірочка -->
+                            <g transform="translate(83, 71) rotate(-16) scale(0.88)">
+                                <polygon points="0,-10 3,-3 10,-3 4.5,1.5 6.5,8.5 0,4.5 -6.5,8.5 -4.5,1.5 -10,-3 -3,-3" fill="#ffffff" fill-opacity="0.25" stroke="#f8fafc" stroke-width="2.3" stroke-linejoin="round"></polygon>
+                            </g>
+
+                            <!-- Права срібляста заколка-зірочка -->
+                            <g transform="translate(137, 71) rotate(16) scale(0.88)">
+                                <polygon points="0,-10 3,-3 10,-3 4.5,1.5 6.5,8.5 0,4.5 -6.5,8.5 -4.5,1.5 -10,-3 -3,-3" fill="#ffffff" fill-opacity="0.25" stroke="#f8fafc" stroke-width="2.3" stroke-linejoin="round"></polygon>
+                            </g>
+                        </g>
+                    </g>
+                </svg>
+            </div>
+        </div>
+
+        <!-- НИЖНЯ ПАНЕЛЬ КЕРУВАННЯ -->
+        <div class="relative z-30 px-4 pb-5 pt-2 bg-gradient-to-t from-[#07080c] via-[#101218]/95 to-transparent flex flex-col gap-2.5">
+            
+            <!-- Шкала закоханості -->
+            <div class="flex flex-col gap-1">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-1.5">
+                        <span id="headerHeart" class="text-rose-500 text-base transition-transform duration-300">❤️</span>
+                        <h1 class="text-sm sm:text-base font-extrabold text-gray-100">Шкала закоханості</h1>
+                    </div>
+                    <span id="lovePercentText" class="text-gray-100 font-extrabold tabular-nums text-sm sm:text-base">100 %</span>
+                </div>
+
+                <div class="flex items-center justify-between text-[11px] font-bold">
+                    <span id="loveStatusText" class="text-rose-500 transition-colors duration-300">Безмежне кохання назавжди 100%!</span>
+                    <span class="text-gray-400">гладь голівку, щічки, животик 🐾</span>
+                </div>
+
+                <!-- Рожева смужка прогресу -->
+                <div class="w-full h-2.5 bg-white/15 rounded-full overflow-hidden p-0.5">
+                    <div id="loveProgressBar" class="h-full rounded-full bg-gradient-to-r from-rose-500 via-pink-500 to-rose-400 transition-all duration-200 shadow-[0_0_10px_rgba(244,63,94,0.65)]" style="width: 100%;"></div>
+                </div>
+            </div>
+
+            <!-- Повзунок: Рівень ніжності -->
+            <div class="flex flex-col gap-1">
+                <div class="flex justify-between items-center text-[11px]">
+                    <label for="tendernessSlider" class="font-bold text-gray-400">Рівень ніжності</label>
+                    <span class="text-gray-500">потягни повзунок</span>
+                </div>
+                <input type="range" id="tendernessSlider" min="0" max="100" value="58" class="tenderness-slider">
+            </div>
+
+            <!-- Головні кнопки: Цьом в губки та Обійняти -->
+            <div class="grid grid-cols-2 gap-2">
+                <button id="kissLipsBtn" class="py-2.5 px-3 rounded-2xl bg-gradient-to-r from-rose-500 to-pink-500 hover:from-rose-400 hover:to-pink-400 active:scale-95 text-white font-extrabold text-xs sm:text-sm shadow-[0_4px_15px_rgba(244,63,94,0.38)] transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>💋</span>
+                    <span>Цьом в губки</span>
+                </button>
+
+                <button id="hugBtn" class="py-2.5 px-3 rounded-2xl bg-[#cbd5e1] hover:bg-white active:scale-95 text-[#0f172a] font-extrabold text-xs sm:text-sm shadow-[0_4px_15px_rgba(203,213,225,0.2)] transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>🤍</span>
+                    <span>Обійняти</span>
+                </button>
+            </div>
+
+            <!-- Додаткові кнопки: Покружляти, Співати, Фраза, Записка, Гра -->
+            <div class="grid grid-cols-5 gap-1.5">
+                <button id="spinBtn" class="py-2 px-1 rounded-xl bg-white/8 hover:bg-white/15 active:scale-95 text-purple-200 font-bold text-[10.5px] border border-white/10 transition flex flex-col items-center justify-center gap-0.5 cursor-pointer">
+                    <span class="text-sm">💃</span>
+                    <span>Кружляти</span>
+                </button>
+
+                <button id="singBtn" class="py-2 px-1 rounded-xl bg-white/8 hover:bg-white/15 active:scale-95 text-amber-200 font-bold text-[10.5px] border border-white/10 transition flex flex-col items-center justify-center gap-0.5 cursor-pointer">
+                    <span class="text-sm">🎸</span>
+                    <span id="singBtnLabel">Співати</span>
+                </button>
+
+                <button id="phraseBtn" class="py-2 px-1 rounded-xl bg-white/8 hover:bg-white/15 active:scale-95 text-rose-200 font-bold text-[10.5px] border border-white/10 transition flex flex-col items-center justify-center gap-0.5 cursor-pointer">
+                    <span class="text-sm">💬</span>
+                    <span>Фраза</span>
+                </button>
+
+                <button id="noteBtn" class="py-2 px-1 rounded-xl bg-white/8 hover:bg-white/15 active:scale-95 text-pink-200 font-bold text-[10.5px] border border-white/10 transition flex flex-col items-center justify-center gap-0.5 cursor-pointer relative">
+                    <span class="text-sm">💌</span>
+                    <span>Записка</span>
+                    <span id="notesCountBadge" class="absolute -top-1 -right-1 text-[8.5px] bg-pink-500 text-white px-1 rounded-full">1/25</span>
+                </button>
+
+                <button id="gameBtn" class="py-2 px-1 rounded-xl bg-white/8 hover:bg-white/15 active:scale-95 text-sky-200 font-bold text-[10.5px] border border-white/10 transition flex flex-col items-center justify-center gap-0.5 cursor-pointer">
+                    <span class="text-sm">🎮</span>
+                    <span id="gameBtnLabel">Гра</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- МОДАЛЬНЕ ВІКНО 1: ЛЮБОВНА ЗАПИСКА -->
+    <div id="noteModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+        <div class="w-full max-w-[360px] bg-[#181b24] border border-pink-400/25 rounded-3xl p-6 shadow-2xl flex flex-col items-center text-center gap-4 relative">
+            <button id="closeNoteModal" class="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 text-gray-300 hover:text-white flex items-center justify-center text-sm cursor-pointer">✕</button>
+            <div class="w-14 h-14 rounded-2xl bg-pink-500/20 border border-pink-400/30 flex items-center justify-center text-3xl animate-bounce">
+                💌
+            </div>
+            <div>
+                <span class="text-[11px] uppercase tracking-widest text-pink-400 font-extrabold">Для мого коханого</span>
+                <h2 class="text-lg font-extrabold text-white mt-0.5">Тепла записочка #<span id="noteNumber">1</span></h2>
+            </div>
+            <div class="w-full bg-black/30 border border-white/10 rounded-2xl p-4 min-h-[105px] flex items-center justify-center">
+                <p id="noteText" class="text-sm sm:text-base text-gray-100 font-semibold leading-relaxed"></p>
+            </div>
+            <button id="nextNoteBtn" class="w-full py-3 rounded-2xl bg-gradient-to-r from-rose-500 to-pink-500 hover:from-rose-400 hover:to-pink-400 active:scale-95 text-white font-extrabold text-sm shadow-lg transition cursor-pointer">
+                Наступна записка 💕
+            </button>
+        </div>
+    </div>
+
+    <!-- МОДАЛЬНЕ ВІКНО 2: НАЛАШТУВАННЯ ДАТИ СТОСУНКІВ -->
+    <div id="dateModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+        <div class="w-full max-w-[360px] bg-[#181b24] border border-white/15 rounded-3xl p-6 shadow-2xl flex flex-col gap-4 relative">
+            <button id="closeDateModal" class="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 text-gray-300 hover:text-white flex items-center justify-center text-sm cursor-pointer">✕</button>
+            <div class="flex items-center gap-2.5">
+                <span class="text-2xl">🗓️</span>
+                <h2 class="text-lg font-extrabold text-white">Наша особлива дата</h2>
+            </div>
+            <p class="text-xs text-gray-400 leading-relaxed">
+                Обери день, коли почалася ваша історія. Сайт збереже її назавжди та рахуватиме кожну секунду разом!
+            </p>
+            <input type="date" id="relationshipDateInput" class="w-full bg-black/40 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white font-bold outline-none focus:border-pink-400">
+            <button id="saveDateBtn" class="w-full py-3 rounded-2xl bg-pink-500 hover:bg-pink-400 active:scale-95 text-white font-extrabold text-sm transition cursor-pointer">
+                Зберегти дату ❤️
+            </button>
+        </div>
+    </div>
+
+    <!-- МОДАЛЬНЕ ВІКНО 3: ЯК ЗБЕРЕГТИ САЙТ НАЗАВЖДИ -->
+    <div id="foreverModal" class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+        <div class="w-full max-w-[380px] bg-[#181b24] border border-pink-400/25 rounded-3xl p-5 shadow-2xl flex flex-col gap-3.5 relative max-h-[88vh] overflow-y-auto">
+            <button id="closeForeverModal" class="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 text-gray-300 hover:text-white flex items-center justify-center text-sm cursor-pointer">✕</button>
+            <div class="flex items-center gap-2">
+                <span class="text-2xl">♾️</span>
+                <h2 class="text-base font-extrabold text-white">Як зберегти наш сайт назавжди</h2>
+            </div>
+
+            <div class="bg-black/30 rounded-2xl p-3.5 border border-white/10 text-xs text-gray-300 space-y-2.5 leading-relaxed">
+                <p><b class="text-pink-300">1. Автозбереження:</b> Усі обійми, цьомчики в губки, погладжування, рекорд у грі та дата автоматично зберігаються у пам'яті браузера.</p>
+                <p><b class="text-pink-300">2. Вічне посилання за 1 хвилину:</b><br>
+                • Натисни кнопку нижче, щоб завантажити файл <code class="text-amber-200">index.html</code>.<br>
+                • Відкрий <b>app.netlify.com/drop</b> (або GitHub Pages) і перетягни туди файл — ти отримаєш безкоштовне постійне посилання, яке працюватиме роками!</p>
+                <p><b class="text-pink-300">3. Іконка на екран телефону:</b><br>
+                Відкрий посилання в Safari або Chrome $\rightarrow$ <b>«Поділитися»</b> $\rightarrow$ <b>«На екран «Домой»</b>, щоб сайт відкривався як власний додаток.</p>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+                <button id="downloadHtmlBtn" class="py-2.5 px-3 rounded-xl bg-gradient-to-r from-rose-500 to-pink-500 hover:from-rose-400 hover:to-pink-400 active:scale-95 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>⬇️</span>
+                    <span>Завантажити файл</span>
+                </button>
+                <button id="copyBackupBtn" class="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 active:scale-95 text-gray-200 font-extrabold text-xs border border-white/10 transition flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>📋</span>
+                    <span>Код бекапу</span>
+                </button>
+            </div>
+            <p id="backupToast" class="hidden text-center text-[11px] text-emerald-400 font-bold">Скопійовано в буфер обміну! ✨</p>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. ДОВГОВІЧНЕ ЗБЕРЕЖЕННЯ (LOCALSTORAGE)
+        // ==========================================
+        const STORAGE_KEY = 'princess_night_park_v4';
+
+        const defaultState = {
+            tenderness: 58,
+            hugs: 0,
+            kisses: 0,
+            pats: 0,
+            bestGame: 0,
+            noteIndex: 0,
+            startDate: '',
+            theme: 'night',
+            soundEnabled: true
+        };
+
+        let state = loadState();
+
+        function loadState() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) {
+                    return { ...defaultState, ...JSON.parse(raw) };
+                }
+            } catch (e) {
+                console.warn('Помилка завантаження:', e);
+            }
+            return { ...defaultState };
+        }
+
+        function saveState() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            } catch (e) {
+                console.warn('Помилка збереження:', e);
+            }
+        }
+
+        // ==========================================
+        // 2. БАЗА ФРАЗ, РЕПЛІК ТА ЗАПИСОК
+        // ==========================================
+        const spontaneousPhrases = [
+            "Принцеска хоче цьомчик в губки 💋",
+            "Ну поцьомай принцеску в губки, будь ласка~ 🥺💋",
+            "Мур-мур-мур... Я твоє кошенятко 🐾",
+            "Люблю кошенятка і тебе найбільше у світі! 🐱💕",
+            "Обійми мене міцніше, я скучила! 🤍",
+            "Погладь мене по голівці або по щічках~ ✨",
+            "Любов варта всього — як у пісні Жадана і Собак 🎸❤️",
+            "Серцю всякому — своя любов, а моє серце — твоє! 🎶",
+            "Наші серця, як підводні міни, стоять в глибині... 🌊💗",
+            "Мальви цвітуть, і я розквітаю поруч із тобою 🌸",
+            "Тобі і мені, і кожному з нас — по безкінечній любові! 🎸✨"
+        ];
+
+        const headPetPhrases = [
+            "Мур-мур-мур~ Як приємно 🐾💕",
+            "Гладь мене ще, мені так добре... ✨",
+            "Мурр~ Я твоє маленьке кошенятко 🐱❤️",
+            "Від твоїх рук так тепло і спокійно 🤍"
+        ];
+
+        const cheekPetPhrases = [
+            "Ой, щічки горять! Принцеска соромиться 😊💕",
+            "Мур-мур~ Як ніжно ти гладиш щічку 🌸",
+            "Хіхі, лоскотно в щічку! Цьомни краще в губки 💋"
+        ];
+
+        const lipsKissPhrases = [
+            "Ммм... Найсолодший цьомчик в губки! 💋💖",
+            "Принцеска щаслива! Ще один цьомчик~ 💋✨",
+            "Урааа, принцеска отримала цьом в губки! 💕🥰",
+            "Сердечко аж вистрибує від твого поцілунку 💓💋"
+        ];
+
+        const ticklePhrases = [
+            "Хіхіхі, лоскотно!! Не лоскочи животик! 😆💕",
+            "Ахаха, принцеска боїться лоскоту!! 😂✨",
+            "Мяу-хіхі! Припини, залоскочеш! 🐱😆"
+        ];
+
+        const spinPhrases = [
+            "Уііі! Кружляємо під нічними ліхтарями! 💃✨",
+            "Як у казці! Танцюй зі мною ще 🌌💕",
+            "Принцеска кружляє від щастя поруч із тобою! 🎶💖"
+        ];
+
+        const hugPhrases = [
+            "Обійми мене міцніше, не відпускай 🤗🤍",
+            "У твоїх обіймах найзатишніше в світі ✨",
+            "Твої руки — мій улюблений дім 🏡❤️"
+        ];
+
+        const pigtailPhrases = [
+            "Ой, мої хвостики! 🎀😆",
+            "Обережно, там дві зірочки! ✨",
+            "Хіхі, не смикай принцеску за хвостик 🎀💕"
+        ];
+
+        const songLines = [
+            "🎸 «Любов варта всього — і я люблю тебе безмежно...» ❤️",
+            "🎸 «Серцю всякому — своя любов, а моє серце — твоє!» 🎶",
+            "🎸 «Наші серця, як підводні міни, стоять в глибині...» 🌊💗",
+            "🎸 «Мальви цвітуть серед ночі, коли ти тримаєш за руку...» 🌸",
+            "🎸 «Тобі і мені, і кожному з нас — по безкінечній любові!» ✨",
+            "🎸 «Мур-мур, співаю тобі про кошенятка і наші теплі зорі...» 🐾🎶"
+        ];
+
+        const loveNotes = [
+            "Принцеска нагадує: я дуже сильно тебе люблю і завжди хочу твій цьомчик в губки 💋❤️",
+            "Ти — найкраще, що трапилося зі мною. Коли ти поруч, навіть звичайний вечір стає чарівним ✨",
+            "Мур-мур! Я люблю кошенятка, пісні «Жадан і Собаки» і тебе найбільше у всьому світі 🐱🎸💖",
+            "Кожного разу, коли бачу твоє повідомлення, на обличчі сама з'являється усмішка 💕",
+            "Дякую тобі за твоє тепло, турботу і за те, що з тобою я відчуваю себе справжньою принцесою 👑🤍",
+            "Навіть коли ми не поруч, я подумки обіймаю тебе міцно-міцно 🤗",
+            "Любов варта всього — і кожна мить із тобою це доводить ❤️✨",
+            "Люблю твій голос, твій сміх і те, як ніжно ти на мене дивишся 💋",
+            "З тобою хочеться ділити кожен день, кожну прогулянку під нічними ліхтарями 🏮",
+            "Ти робиш мене найщасливішою дівчинкою просто тим, що ти є ❤️",
+            "Нагадування: ти неймовірний, сильний і дуже-дуже коханий! 💖",
+            "Хочу зараз бути поруч і покласти голову тобі на плече 🤍",
+            "Твої обійми лікують будь-яку втому за одну секунду 🤗✨",
+            "Я пишаюся тобою і завжди вірю в тебе, що б не сталося 🌟",
+            "Кожен день з тобою — як улюблена тепла пісня, яку хочеться слухати вічно 🎶💕",
+            "Ти — мій найголовніший привід усміхатися сьогодні 😊❤️",
+            "Надсилаю тобі мільйон солодких цьомчиків у губки! 💋💋💋",
+            "З тобою так затишно, ніби вдома, де б ми не були 🏡✨",
+            "Дякую, що розумієш мене без зайвих слів 🤍",
+            "Ти — моє маленьке і водночас найбільше щастя 💖",
+            "Мрію про ще тисячу вечорів разом під зоряним небом 🌌",
+            "Коли ти поруч, час летить занадто швидко ⏳💕",
+            "Ти найкращий хлопець у світі, і я безмежно рада, що ти мій ❤️",
+            "Якщо раптом стане сумно — просто зайди сюди і погладь принцеску 🐾",
+            "Я тебе безмежно люблю! І сьогодні, і завтра, і назавжди ♾️❤️"
+        ];
+
+        // ==========================================
+        // 3. WEB AUDIO API: ЗВУКОВІ ЕФЕКТИ
+        // ==========================================
+        let audioCtx = null;
+
+        function ensureAudio() {
+            if (!state.soundEnabled) return null;
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+            return audioCtx;
+        }
+
+        function playCuteSound(type) {
+            try {
+                const ctx = ensureAudio();
+                if (!ctx) return;
+                const now = ctx.currentTime;
+
+                if (type === 'purr') {
+                    const osc = ctx.createOscillator();
+                    const lfo = ctx.createOscillator();
+                    const lfoGain = ctx.createGain();
+                    const gain = ctx.createGain();
+
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(118, now);
+                    lfo.type = 'sine';
+                    lfo.frequency.setValueAtTime(26, now);
+                    lfoGain.gain.setValueAtTime(18, now);
+
+                    lfo.connect(lfoGain);
+                    lfoGain.connect(osc.frequency);
+
+                    gain.gain.setValueAtTime(0.01, now);
+                    gain.gain.linearRampToValueAtTime(0.08, now + 0.08);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now);
+                    lfo.start(now);
+                    osc.stop(now + 0.36);
+                    lfo.stop(now + 0.36);
+                } else if (type === 'kiss') {
+                    // Солодкий подвійний звук поцілунку в губки
+                    [0, 0.09].forEach((delay, idx) => {
+                        const osc = ctx.createOscillator();
+                        const gain = ctx.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(idx === 0 ? 540 : 660, now + delay);
+                        osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 960 : 1150, now + delay + 0.12);
+                        gain.gain.setValueAtTime(0.11, now + delay);
+                        gain.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.15);
+                        osc.connect(gain);
+                        gain.connect(ctx.destination);
+                        osc.start(now + delay);
+                        osc.stop(now + delay + 0.16);
+                    });
+                } else if (type === 'giggle') {
+                    // Веселий сміх від лоскоту
+                    [620, 780, 680, 880].forEach((freq, i) => {
+                        const osc = ctx.createOscillator();
+                        const gain = ctx.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(freq, now + i * 0.06);
+                        gain.gain.setValueAtTime(0.08, now + i * 0.06);
+                        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.08);
+                        osc.connect(gain);
+                        gain.connect(ctx.destination);
+                        osc.start(now + i * 0.06);
+                        osc.stop(now + i * 0.06 + 0.09);
+                    });
+                } else if (type === 'hug') {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(340, now);
+                    osc.frequency.exponentialRampToValueAtTime(540, now + 0.26);
+                    gain.gain.setValueAtTime(0.12, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now);
+                    osc.stop(now + 0.31);
+                } else if (type === 'guitar') {
+                    // Теплий акустичний гітарний перебір
+                    const chord = [261.63, 329.63, 392.00, 493.88, 523.25];
+                    chord.forEach((freq, idx) => {
+                        const osc = ctx.createOscillator();
+                        const gain = ctx.createGain();
+                        osc.type = 'triangle';
+                        osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+                        gain.gain.setValueAtTime(0.075, now + idx * 0.085);
+                        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.7);
+                        osc.connect(gain);
+                        gain.connect(ctx.destination);
+                        osc.start(now + idx * 0.085);
+                        osc.stop(now + idx * 0.085 + 0.71);
+                    });
+                } else if (type === 'pop') {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(740, now);
+                    osc.frequency.exponentialRampToValueAtTime(1060, now + 0.08);
+                    gain.gain.setValueAtTime(0.09, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now);
+                    osc.stop(now + 0.11);
+                }
+            } catch (e) {}
+        }
+
+        // ==========================================
+        // 4. DOM ЕЛЕМЕНТИ ТА СТАН АНІМАЦІЙ
+        // ==========================================
+        const appShell = document.getElementById('appShell');
+        const slider = document.getElementById('tendernessSlider');
+        const percentText = document.getElementById('lovePercentText');
+        const statusText = document.getElementById('loveStatusText');
+        const progressBar = document.getElementById('loveProgressBar');
+        const headerHeart = document.getElementById('headerHeart');
+        const loveAura = document.getElementById('loveAura');
+
+        const statHugs = document.getElementById('statHugs');
+        const statKisses = document.getElementById('statKisses');
+        const statPats = document.getElementById('statPats');
+        const statBestGame = document.getElementById('statBestGame');
+
+        const chibiSvg = document.getElementById('chibiSvg');
+        const headGroup = document.getElementById('headGroup');
+        const leftPigtailGroup = document.getElementById('leftPigtailGroup');
+        const rightPigtailGroup = document.getElementById('rightPigtailGroup');
+
+        const eyesNormal = document.getElementById('eyesNormal');
+        const eyesBlink = document.getElementById('eyesBlink');
+        const eyesHappy = document.getElementById('eyesHappy');
+        const eyesHearts = document.getElementById('eyesHearts');
+        const eyesKiss = document.getElementById('eyesKiss');
+        const eyesSleep = document.getElementById('eyesSleep');
+
+        const mouthNormal = document.getElementById('mouthNormal');
+        const mouthHappy = document.getElementById('mouthHappy');
+        const mouthPucker = document.getElementById('mouthPucker');
+        const mouthKiss = document.getElementById('mouthKiss');
+
+        const armsNormal = document.getElementById('armsNormal');
+        const armsHug = document.getElementById('armsHug');
+        const armsUp = document.getElementById('armsUp');
+        const armsSing = document.getElementById('armsSing');
+
+        const kissMark = document.getElementById('kissMark');
+        const blushLeft = document.getElementById('blushLeft');
+        const blushRight = document.getElementById('blushRight');
+        const blushLines = document.getElementById('blushLines');
+
+        const speechBubble = document.getElementById('speechBubble');
+        const speechBubbleText = document.getElementById('speechBubbleText');
+        const pettingHand = document.getElementById('pettingHand');
+
+        const heartsContainer = document.getElementById('heartsContainer');
+        const starsContainer = document.getElementById('starsContainer');
+        const celestialBody = document.getElementById('celestialBody');
+
+        let actionTimeout = null;
+        let idleSleepTimer = null;
+        let sleepZzzInterval = null;
+        let isActionActive = false;
+        let isSleeping = false;
+        let isSinging = false;
+        let singInterval = null;
+        let phraseCursor = 0;
+
+        // ==========================================
+        // 5. ЖИВИЙ БАБЛ РЕПЛІК ТА ПРОБУДЖЕННЯ ВІД СНУ
+        // ==========================================
+        function sayPhrase(text) {
+            speechBubbleText.textContent = text;
+            speechBubble.classList.remove('scale-95');
+            speechBubble.classList.add('scale-105');
+            setTimeout(() => {
+                speechBubble.classList.remove('scale-105');
+                speechBubble.classList.add('scale-100');
+            }, 180);
+        }
+
+        function nextSpontaneousPhrase() {
+            const phrase = spontaneousPhrases[phraseCursor % spontaneousPhrases.length];
+            phraseCursor++;
+            sayPhrase(phrase);
+        }
+
+        // Автоматична зміна фраз кожні 6.5 секунд, коли принцеска не спить і не співає
+        setInterval(() => {
+            if (!isActionActive && !isSleeping && !isSinging && !isGameRunning) {
+                nextSpontaneousPhrase();
+            }
+        }, 6500);
+
+        speechBubble.addEventListener('click', () => {
+            resetIdleSleepTimer();
+            nextSpontaneousPhrase();
+            playCuteSound('pop');
+            spawnHeart(50, 22, '💬');
+        });
+
+        document.getElementById('phraseBtn').addEventListener('click', () => {
+            resetIdleSleepTimer();
+            nextSpontaneousPhrase();
+            playCuteSound('pop');
+            spawnHeart(48, 25, '💕');
+        });
+
+        // Таймер засинання через 18 секунд бездії
+        function resetIdleSleepTimer() {
+            clearTimeout(idleSleepTimer);
+            if (isSleeping) {
+                wakeUp();
+            }
+            idleSleepTimer = setTimeout(() => {
+                if (!isActionActive && !isSinging && !isGameRunning) {
+                    fallAsleep();
+                }
+            }, 18000);
+        }
+
+        function fallAsleep() {
+            isSleeping = true;
+            chibiSvg.classList.remove('chibi-breathe', 'chibi-hug', 'chibi-lips-kiss', 'chibi-tickle', 'chibi-spin', 'chibi-sing');
+            chibiSvg.classList.add('chibi-sleep');
+
+            setExpression('sleep', 'kiss', 'normal', false);
+            sayPhrase('Zzz... Принцеска задрімала під ліхтарем... 🌙');
+
+            sleepZzzInterval = setInterval(() => {
+                if (isSleeping) spawnHeart(54, 28, '💤');
+            }, 2200);
+        }
+
+        function wakeUp() {
+            isSleeping = false;
+            clearInterval(sleepZzzInterval);
+            chibiSvg.classList.remove('chibi-sleep');
+            chibiSvg.classList.add('chibi-breathe');
+            updateIdleExpression(state.tenderness);
+            sayPhrase('Мур? О, ти повернувся! Хочу цьомчик в губки 💋');
+        }
+
+        // ==========================================
+        // 6. КЕРУВАННЯ ВИРАЗАМИ ОБЛИЧЧЯ, МОРГАННЯМ ТА РУКАМИ
+        // ==========================================
+        function setExpression(eyes, mouth, arms, showKissMark = false) {
+            eyesNormal.classList.toggle('hidden', eyes !== 'normal');
+            eyesBlink.classList.toggle('hidden', eyes !== 'blink');
+            eyesHappy.classList.toggle('hidden', eyes !== 'happy');
+            eyesHearts.classList.toggle('hidden', eyes !== 'hearts');
+            eyesKiss.classList.toggle('hidden', eyes !== 'kiss');
+            eyesSleep.classList.toggle('hidden', eyes !== 'sleep');
+
+            mouthNormal.classList.toggle('hidden', mouth !== 'normal');
+            mouthHappy.classList.toggle('hidden', mouth !== 'happy');
+            mouthPucker.classList.toggle('hidden', mouth !== 'pucker');
+            mouthKiss.classList.toggle('hidden', mouth !== 'kiss');
+
+            armsNormal.classList.toggle('hidden', arms !== 'normal');
+            armsHug.classList.toggle('hidden', arms !== 'hug');
+            armsUp.classList.toggle('hidden', arms !== 'up');
+            armsSing.classList.toggle('hidden', arms !== 'sing');
+
+            kissMark.classList.toggle('hidden', !showKissMark);
+        }
+
+        // Природне моргання очима раз на кілька секунд
+        setInterval(() => {
+            if (!isActionActive && !isSleeping && !eyesNormal.classList.contains('hidden')) {
+                eyesNormal.classList.add('hidden');
+                eyesBlink.classList.remove('hidden');
+                setTimeout(() => {
+                    if (!isActionActive && !isSleeping) {
+                        eyesBlink.classList.add('hidden');
+                        eyesNormal.classList.remove('hidden');
+                    }
+                }, 140);
+            }
+        }, 3800);
+
+        function updateIdleExpression(val) {
+            if (isActionActive || isSinging || isSleeping) return;
+
+            const blushOpacity = 0.25 + (val / 100) * 0.72;
+            blushLeft.setAttribute('opacity', blushOpacity.toFixed(2));
+            blushRight.setAttribute('opacity', blushOpacity.toFixed(2));
+            blushLines.setAttribute('opacity', (0.3 + (val / 100) * 0.65).toFixed(2));
+
+            if (val >= 85) {
+                setExpression('happy', 'happy', 'normal', false);
+            } else if (val >= 65) {
+                setExpression('normal', 'happy', 'normal', false);
+            } else {
+                setExpression('normal', 'normal', 'normal', false);
+            }
+        }
+
+        // ==========================================
+        // 7. ПОГЛАДЖУВАННЯ ПАЛЬЦЕМ: ГОЛОВА, ЩІЧКИ, ЖИВОТИК
+        // ==========================================
+        const characterWrapper = document.getElementById('characterWrapper');
+        let activeTouchMode = null; // 'head' | 'cheek' | 'belly'
+        let lastTouchX = 0;
+        let lastTouchY = 0;
+        let touchDistanceAccum = 0;
+        let lastSoundTime = 0;
+
+        function updateHandCursor(clientX, clientY, tiltAngle = 0) {
+            const rect = characterWrapper.getBoundingClientRect();
+            const relX = Math.max(18, Math.min(rect.width - 18, clientX - rect.left));
+            const relY = Math.max(8, Math.min(rect.height - 15, clientY - rect.top - 8));
+
+            pettingHand.style.left = `${relX}px`;
+            pettingHand.style.top = `${relY}px`;
+            pettingHand.style.transform = `translate(-50%, -50%) rotate(${tiltAngle * 1.3}deg)`;
+            pettingHand.classList.remove('hidden');
+        }
+
+        function startStrokeInteraction(mode, e) {
+            e.stopPropagation();
+            resetIdleSleepTimer();
+            stopSinging();
+            clearTimeout(actionTimeout);
+
+            activeTouchMode = mode;
+            isActionActive = true;
+            lastTouchX = e.clientX;
+            lastTouchY = e.clientY;
+            touchDistanceAccum = 0;
+
+            e.currentTarget.setPointerCapture(e.pointerId);
+            updateHandCursor(e.clientX, e.clientY, 0);
+
+            if (mode === 'head') {
+                setExpression('happy', 'normal', 'normal', false);
+                blushLeft.setAttribute('opacity', '0.95');
+                blushRight.setAttribute('opacity', '0.95');
+                sayPhrase(headPetPhrases[Math.floor(Math.random() * headPetPhrases.length)]);
+                playCuteSound('purr');
+            } else if (mode === 'cheek') {
+                setExpression('happy', 'happy', 'normal', false);
+                blushLeft.setAttribute('opacity', '1');
+                blushRight.setAttribute('opacity', '1');
+                sayPhrase(cheekPetPhrases[Math.floor(Math.random() * cheekPetPhrases.length)]);
+                playCuteSound('purr');
+            } else if (mode === 'belly') {
+                chibiSvg.classList.remove('chibi-breathe');
+                chibiSvg.classList.add('chibi-tickle');
+                setExpression('kiss', 'happy', 'up', false);
+                sayPhrase(ticklePhrases[Math.floor(Math.random() * ticklePhrases.length)]);
+                playCuteSound('giggle');
+            }
+        }
+
+        function moveStrokeInteraction(e) {
+            if (!activeTouchMode) return;
+            e.stopPropagation();
+
+            const rect = characterWrapper.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const offsetX = Math.max(-45, Math.min(45, e.clientX - centerX));
+            const tiltAngle = (offsetX / 45) * 11;
+
+            if (activeTouchMode === 'head' || activeTouchMode === 'cheek') {
+                headGroup.style.transform = `rotate(${tiltAngle.toFixed(1)}deg) translateY(1.5px)`;
+            }
+
+            updateHandCursor(e.clientX, e.clientY, tiltAngle);
+
+            const dist = Math.hypot(e.clientX - lastTouchX, e.clientY - lastTouchY);
+            touchDistanceAccum += dist;
+            lastTouchX = e.clientX;
+            lastTouchY = e.clientY;
+
+            if (touchDistanceAccum > 42) {
+                touchDistanceAccum = 0;
+                state.pats += 1;
+                updateStatsUI();
+                updateTenderness(state.tenderness + 2);
+
+                const now = Date.now();
+                if (activeTouchMode === 'head') {
+                    spawnHeart(36 + Math.random() * 28, 26 + Math.random() * 14, Math.random() > 0.35 ? '✨' : '🩷');
+                    if (now - lastSoundTime > 650) {
+                        lastSoundTime = now;
+                        playCuteSound('purr');
+                    }
+                } else if (activeTouchMode === 'cheek') {
+                    spawnHeart(32 + Math.random() * 36, 38 + Math.random() * 12, '🌸');
+                    if (now - lastSoundTime > 650) {
+                        lastSoundTime = now;
+                        playCuteSound('purr');
+                    }
+                } else if (activeTouchMode === 'belly') {
+                    spawnHeart(34 + Math.random() * 32, 52 + Math.random() * 14, '😆');
+                    if (now - lastSoundTime > 600) {
+                        lastSoundTime = now;
+                        playCuteSound('giggle');
+                    }
+                }
+            }
+        }
+
+        function endStrokeInteraction(e) {
+            if (!activeTouchMode) return;
+            e.stopPropagation();
+
+            // Якщо був швидкий тап без протягування — теж зараховуємо реакцію
+            if (touchDistanceAccum < 14) {
+                state.pats += 1;
+                updateStatsUI();
+                updateTenderness(state.tenderness + 3);
+                if (activeTouchMode === 'head') spawnHeart(48, 28, '✨');
+                if (activeTouchMode === 'cheek') {
+                    kissMark.classList.remove('hidden');
+                    spawnHeart(62, 42, '💋');
+                }
+                if (activeTouchMode === 'belly') spawnHeart(50, 56, '😆');
+            }
+
+            activeTouchMode = null;
+            pettingHand.classList.add('hidden');
+            headGroup.style.transform = 'rotate(0deg)';
+            chibiSvg.classList.remove('chibi-tickle');
+            chibiSvg.classList.add('chibi-breathe');
+
+            actionTimeout = setTimeout(() => {
+                isActionActive = false;
+                updateIdleExpression(state.tenderness);
+            }, 950);
+        }
+
+        // Прив'язка погладжування до голови, щічок і животика
+        const headPetZone = document.getElementById('headPetZone');
+        const leftCheekZone = document.getElementById('leftCheekZone');
+        const rightCheekZone = document.getElementById('rightCheekZone');
+        const bellyTickleZone = document.getElementById('bellyTickleZone');
+
+        headPetZone.addEventListener('pointerdown', (e) => startStrokeInteraction('head', e));
+        headPetZone.addEventListener('pointermove', moveStrokeInteraction);
+        headPetZone.addEventListener('pointerup', endStrokeInteraction);
+        headPetZone.addEventListener('pointercancel', endStrokeInteraction);
+
+        [leftCheekZone, rightCheekZone].forEach((zone) => {
+            zone.addEventListener('pointerdown', (e) => startStrokeInteraction('cheek', e));
+            zone.addEventListener('pointermove', moveStrokeInteraction);
+            zone.addEventListener('pointerup', endStrokeInteraction);
+            zone.addEventListener('pointercancel', endStrokeInteraction);
+        });
+
+        bellyTickleZone.addEventListener('pointerdown', (e) => startStrokeInteraction('belly', e));
+        bellyTickleZone.addEventListener('pointermove', moveStrokeInteraction);
+        bellyTickleZone.addEventListener('pointerup', endStrokeInteraction);
+        bellyTickleZone.addEventListener('pointercancel', endStrokeInteraction);
+
+        // ==========================================
+        // 8. ІНШІ ЗОНИ ТА ДІЇ: ЦЬОМ В ГУБКИ, ОБІЙМИ, ТАНЕЦЬ, ХВОСТИКИ, СПІВ
+        // ==========================================
+
+        // Цьомчик принцесці в губки!
+        function triggerLipsKiss() {
+            resetIdleSleepTimer();
+            stopSinging();
+            clearTimeout(actionTimeout);
+            isActionActive = true;
+
+            state.kisses += 1;
+            updateStatsUI();
+            updateTenderness(state.tenderness + 8);
+            playCuteSound('kiss');
+
+            chibiSvg.classList.remove('chibi-hug', 'chibi-lips-kiss', 'chibi-spin', 'chibi-sing');
+            void chibiSvg.offsetWidth;
+            chibiSvg.classList.add('chibi-lips-kiss');
+
+            // Оченята-сердечка та губки бантиком "3"!
+            setExpression('hearts', 'pucker', 'hug', false);
+            blushLeft.setAttribute('opacity', '1');
+            blushRight.setAttribute('opacity', '1');
+
+            headerHeart.style.transform = 'scale(1.55)';
+            setTimeout(() => headerHeart.style.transform = 'scale(1)', 320);
+
+            sayPhrase(lipsKissPhrases[Math.floor(Math.random() * lipsKissPhrases.length)]);
+            showPopBubble('цьом в губки! 💋💖', 'text-rose-400');
+
+            // Салют із сердечок прямо від губок!
+            for (let i = 0; i < 11; i++) {
+                setTimeout(() => {
+                    spawnHeart(36 + Math.random() * 28, 42 + Math.random() * 14, i % 3 === 0 ? '💋' : '💖');
+                }, i * 55);
+            }
+
+            actionTimeout = setTimeout(() => {
+                isActionActive = false;
+                updateIdleExpression(state.tenderness);
+            }, 1600);
+        }
+
+        // Теплі обійми
+        function triggerHug() {
+            resetIdleSleepTimer();
+            stopSinging();
+            clearTimeout(actionTimeout);
+            isActionActive = true;
+
+            state.hugs += 1;
+            updateStatsUI();
+            updateTenderness(state.tenderness + 5);
+            playCuteSound('hug');
+
+            chibiSvg.classList.remove('chibi-hug', 'chibi-lips-kiss', 'chibi-spin', 'chibi-sing');
+            void chibiSvg.offsetWidth;
+            chibiSvg.classList.add('chibi-hug');
+
+            setExpression('happy', 'happy', 'hug', false);
+            blushLeft.setAttribute('opacity', '0.95');
+            blushRight.setAttribute('opacity', '0.95');
+
+            headerHeart.style.transform = 'scale(1.45)';
+            setTimeout(() => headerHeart.style.transform = 'scale(1)', 300);
+
+            sayPhrase(hugPhrases[Math.floor(Math.random() * hugPhrases.length)]);
+            showPopBubble('міцні обіймашки! 🤍', 'text-slate-100');
+
+            for (let i = 0; i < 8; i++) {
+                setTimeout(() => spawnHeart(34 + Math.random() * 32, 48 + Math.random() * 15, i % 2 === 0 ? '🤍' : '🩷'), i * 65);
+            }
+
+            actionTimeout = setTimeout(() => {
+                isActionActive = false;
+                updateIdleExpression(state.tenderness);
+            }, 1450);
+        }
+
+        // Покружляти в танці за ручки
+        function triggerDanceSpin() {
+            resetIdleSleepTimer();
+            stopSinging();
+            clearTimeout(actionTimeout);
+            isActionActive = true;
+
+            updateTenderness(state.tenderness + 4);
+            playCuteSound('guitar');
+
+            chibiSvg.classList.remove('chibi-hug', 'chibi-lips-kiss', 'chibi-spin', 'chibi-sing');
+            void chibiSvg.offsetWidth;
+            chibiSvg.classList.add('chibi-spin');
+
+            leftPigtailGroup.classList.add('pigtail-boing');
+            rightPigtailGroup.classList.add('pigtail-boing');
+
+            setExpression('happy', 'happy', 'up', false);
+            sayPhrase(spinPhrases[Math.floor(Math.random() * spinPhrases.length)]);
+            showPopBubble('кружляємо! 💃✨', 'text-purple-300');
+
+            for (let i = 0; i < 8; i++) {
+                setTimeout(() => spawnHeart(28 + Math.random() * 44, 38 + Math.random() * 25, i % 2 === 0 ? '✨' : '💫'), i * 70);
+            }
+
+            actionTimeout = setTimeout(() => {
+                leftPigtailGroup.classList.remove('pigtail-boing');
+                rightPigtailGroup.classList.remove('pigtail-boing');
+                isActionActive = false;
+                updateIdleExpression(state.tenderness);
+            }, 1250);
+        }
+
+        // Потягнути за хвостики
+        function triggerPigtailBoing(side) {
+            resetIdleSleepTimer();
+            stopSinging();
+            clearTimeout(actionTimeout);
+            isActionActive = true;
+
+            const targetGroup = side === 'left' ? leftPigtailGroup : rightPigtailGroup;
+            targetGroup.classList.remove('pigtail-boing');
+            void targetGroup.offsetWidth;
+            targetGroup.classList.add('pigtail-boing');
+
+            setExpression('kiss', 'happy', 'normal', false);
+            playCuteSound('pop');
+            sayPhrase(pigtailPhrases[Math.floor(Math.random() * pigtailPhrases.length)]);
+            spawnHeart(side === 'left' ? 30 : 70, 42, '🎀');
+
+            actionTimeout = setTimeout(() => {
+                targetGroup.classList.remove('pigtail-boing');
+                isActionActive = false;
+                updateIdleExpression(state.tenderness);
+            }, 1100);
+        }
+
+        // Режим співу пісень "Жадан і Собаки"
+        const singBtn = document.getElementById('singBtn');
+        const singBtnLabel = document.getElementById('singBtnLabel');
+        let songLineCursor = 0;
+
+        function toggleSinging() {
+            resetIdleSleepTimer();
+            if (isSinging) {
+                stopSinging();
+                return;
+            }
+
+            clearTimeout(actionTimeout);
+            isSinging = true;
+            isActionActive = true;
+
+            updateTenderness(state.tenderness + 4);
+
+            singBtnLabel.textContent = 'Стоп 🎸';
+            singBtn.classList.add('bg-amber-500/25', 'border-amber-400/50');
+
+            chibiSvg.classList.remove('chibi-breathe', 'chibi-hug', 'chibi-lips-kiss', 'chibi-spin');
+            chibiSvg.classList.add('chibi-sing');
+            setExpression('happy', 'happy', 'sing', false);
+
+            const singStep = () => {
+                if (!isSinging) return;
+                playCuteSound('guitar');
+                sayPhrase(songLines[songLineCursor % songLines.length]);
+                songLineCursor++;
+                spawnHeart(30 + Math.random() * 40, 35, Math.random() > 0.4 ? '🎵' : '🎶');
+                spawnHeart(35 + Math.random() * 30, 42, '🎸');
+            };
+
+            singStep();
+            singInterval = setInterval(singStep, 3600);
+        }
+
+        function stopSinging() {
+            if (!isSinging) return;
+            isSinging = false;
+            isActionActive = false;
+            clearInterval(singInterval);
+
+            singBtnLabel.textContent = 'Співати';
+            singBtn.classList.remove('bg-amber-500/25', 'border-amber-400/50');
+
+            chibiSvg.classList.remove('chibi-sing');
+            chibiSvg.classList.add('chibi-breathe');
+            updateIdleExpression(state.tenderness);
+        }
+
+        // ==========================================
+        // 9. АТМОСФЕРА ПАРКУ, ШКАЛА ТА МІНІ-ГРА
+        // ==========================================
+        function initNightStars() {
+            starsContainer.innerHTML = '';
+            for (let i = 0; i < 42; i++) {
+                const star = document.createElement('div');
+                const size = Math.random() * 3 + 1.5;
+                const isSparkle = Math.random() > 0.8;
+
+                star.style.position = 'absolute';
+                star.style.left = `${Math.random() * 100}%`;
+                star.style.top = `${Math.random() * 78}%`;
+                star.style.setProperty('--twinkle-dur', `${Math.random() * 3 + 2}s`);
+                star.style.animationDelay = `${Math.random() * 3}s`;
+                star.classList.add('star-twinkle');
+
+                if (isSparkle) {
+                    star.innerHTML = `<svg width="${size * 3.5}" height="${size * 3.5}" viewBox="0 0 24 24" fill="#fef9c3"><path d="M12 0 L14.5 9.5 L24 12 L14.5 14.5 L12 24 L9.5 14.5 L0 12 L9.5 9.5 Z"/></svg>`;
+                } else {
+                    star.style.width = `${size}px`;
+                    star.style.height = `${size}px`;
+                    star.style.borderRadius = '50%';
+                    star.style.backgroundColor = Math.random() > 0.4 ? '#fef9c3' : '#e2e8f0';
+                    star.style.boxShadow = '0 0 6px rgba(254, 249, 195, 0.8)';
+                }
+                starsContainer.appendChild(star);
+            }
+        }
+
+        function spawnShootingStar() {
+            const star = document.createElement('div');
+            star.className = 'shooting-star';
+            star.style.right = `${10 + Math.random() * 45}%`;
+            star.style.top = `${8 + Math.random() * 25}%`;
+            starsContainer.appendChild(star);
+            setTimeout(() => star.remove(), 1400);
+        }
+
+        setInterval(() => {
+            const chance = state.theme === 'starfall' ? 0.55 : 0.18;
+            if (Math.random() < chance) spawnShootingStar();
+        }, 2800);
+
+        const themeToggleBtn = document.getElementById('themeToggleBtn');
+        function applyTheme(theme) {
+            appShell.classList.remove('theme-night', 'theme-sunset', 'theme-starfall');
+            appShell.classList.add(`theme-${theme}`);
+
+            if (theme === 'night') {
+                themeToggleBtn.textContent = '🌙';
+                celestialBody.innerHTML = `<svg viewBox="0 0 60 60" class="w-full h-full drop-shadow-[0_0_15px_rgba(254,240,138,0.5)]"><path d="M36 8 A22 22 0 1 0 52 42 A18 18 0 1 1 36 8 Z" fill="#fef08a"/></svg>`;
+            } else if (theme === 'sunset') {
+                themeToggleBtn.textContent = '🌇';
+                celestialBody.innerHTML = `<svg viewBox="0 0 60 60" class="w-full h-full drop-shadow-[0_0_20px_rgba(251,113,133,0.7)]"><circle cx="30" cy="30" r="18" fill="#fda4af"/></svg>`;
+            } else {
+                themeToggleBtn.textContent = '🌠';
+                celestialBody.innerHTML = `<svg viewBox="0 0 60 60" class="w-full h-full drop-shadow-[0_0_18px_rgba(186,230,253,0.7)]"><path d="M36 8 A22 22 0 1 0 52 42 A18 18 0 1 1 36 8 Z" fill="#e0f2fe"/></svg>`;
+            }
+        }
+
+        themeToggleBtn.addEventListener('click', () => {
+            const order = ['night', 'sunset', 'starfall'];
+            const next = order[(order.indexOf(state.theme) + 1) % order.length];
+            state.theme = next;
+            saveState();
+            applyTheme(next);
+            playCuteSound('pop');
+            if (next === 'starfall') spawnShootingStar();
+        });
+
+        const soundToggleBtn = document.getElementById('soundToggleBtn');
+        function updateSoundIcon() {
+            soundToggleBtn.textContent = state.soundEnabled ? '🔊' : '🔇';
+        }
+        soundToggleBtn.addEventListener('click', () => {
+            state.soundEnabled = !state.soundEnabled;
+            saveState();
+            updateSoundIcon();
+            if (state.soundEnabled) playCuteSound('pop');
+        });
+
+        function updateStatsUI() {
+            statHugs.textContent = state.hugs;
+            statKisses.textContent = state.kisses;
+            statPats.textContent = state.pats;
+            statBestGame.textContent = state.bestGame;
+            document.getElementById('notesCountBadge').textContent = `${(state.noteIndex % loveNotes.length) + 1}/${loveNotes.length}`;
+        }
+
+        function getStatusInfo(val) {
+            if (val === 0) return { text: 'Принцеска чекає цьомчик...', color: 'text-gray-400' };
+            if (val <= 25) return { text: 'Легка симпатія', color: 'text-pink-300' };
+            if (val <= 50) return { text: 'Теплі почуття', color: 'text-rose-300' };
+            if (val <= 75) return { text: 'Сильна закоханість', color: 'text-rose-400' };
+            if (val < 100) return { text: 'Шалене кохання', color: 'text-pink-400' };
+            return { text: 'Безмежне кохання назавжди 100%!', color: 'text-rose-500' };
+        }
+
+        function updateTenderness(newVal) {
+            state.tenderness = Math.max(0, Math.min(100, Number(newVal)));
+            saveState();
+
+            slider.value = state.tenderness;
+            percentText.textContent = `${state.tenderness} %`;
+            progressBar.style.width = `${state.tenderness}%`;
+
+            const info = getStatusInfo(state.tenderness);
+            statusText.textContent = info.text;
+            statusText.className = `${info.color} transition-colors duration-300`;
+
+            loveAura.style.opacity = (0.15 + (state.tenderness / 100) * 0.65).toFixed(2);
+            loveAura.style.transform = `scale(${0.9 + (state.tenderness / 100) * 0.35})`;
+
+            updateIdleExpression(state.tenderness);
+        }
+
+        function spawnHeart(customX = null, customY = null, emoji = null) {
+            const heart = document.createElement('div');
+            const heartsList = ['❤️', '🩷', '💕', '💖', '✨', '🤍'];
+            heart.textContent = emoji || heartsList[Math.floor(Math.random() * heartsList.length)];
+            heart.classList.add('floating-heart');
+
+            const startX = customX !== null ? customX : (28 + Math.random() * 44);
+            const startY = customY !== null ? customY : (45 + Math.random() * 25);
+            const driftX = (Math.random() - 0.5) * 85;
+            const rotStart = (Math.random() - 0.5) * 30;
+            const rotEnd = (Math.random() - 0.5) * 60;
+            const duration = 1.3 + Math.random() * 1.0;
+
+            heart.style.left = `${startX}%`;
+            heart.style.top = `${startY}%`;
+            heart.style.fontSize = `${15 + Math.random() * 13}px`;
+            heart.style.setProperty('--drift-x', `${driftX}px`);
+            heart.style.setProperty('--rot-start', `${rotStart}deg`);
+            heart.style.setProperty('--rot-end', `${rotEnd}deg`);
+            heart.style.setProperty('--dur', `${duration}s`);
+
+            heartsContainer.appendChild(heart);
+            setTimeout(() => heart.remove(), duration * 1000);
+        }
+
+        function showPopBubble(text, colorClass = 'text-pink-300') {
+            const bubble = document.createElement('div');
+            bubble.textContent = text;
+            bubble.className = `pop-bubble font-extrabold text-sm sm:text-base ${colorClass}`;
+            bubble.style.left = `${44 + Math.random() * 12}%`;
+            bubble.style.top = '26%';
+            heartsContainer.appendChild(bubble);
+            setTimeout(() => bubble.remove(), 1200);
+        }
+
+        // Міні-гра на 20 секунд із рекордом у localStorage
+        let isGameRunning = false;
+        let gameSpawnInterval = null;
+        let gameCountdownInterval = null;
+        let gameScore = 0;
+        let gameSecondsLeft = 20;
+
+        const gameBtn = document.getElementById('gameBtn');
+        const gameBtnLabel = document.getElementById('gameBtnLabel');
+        const gameHud = document.getElementById('gameHud');
+        const gameScoreBadge = document.getElementById('gameScoreBadge');
+        const gameTimeBadge = document.getElementById('gameTimeBadge');
+
+        function startMiniGame() {
+            resetIdleSleepTimer();
+            if (isGameRunning) {
+                stopMiniGame(false);
+                return;
+            }
+            isGameRunning = true;
+            gameScore = 0;
+            gameSecondsLeft = 20;
+            gameScoreBadge.textContent = '0';
+            gameTimeBadge.textContent = '20с';
+            gameHud.classList.remove('hidden');
+            gameBtnLabel.textContent = 'Стоп';
+            heartsContainer.classList.remove('pointer-events-none');
+            playCuteSound('pop');
+
+            gameSpawnInterval = setInterval(() => {
+                const heart = document.createElement('div');
+                heart.textContent = Math.random() > 0.25 ? '💖' : '💋';
+                heart.className = 'catchable-heart text-2xl sm:text-3xl';
+                heart.style.left = `${12 + Math.random() * 76}%`;
+                heart.style.top = '0px';
+
+                heart.addEventListener('pointerdown', (e) => {
+                    e.stopPropagation();
+                    gameScore += 1;
+                    gameScoreBadge.textContent = gameScore;
+                    if (gameScore > state.bestGame) {
+                        state.bestGame = gameScore;
+                        saveState();
+                        updateStatsUI();
+                    }
+                    updateTenderness(state.tenderness + 2);
+                    playCuteSound('pop');
+                    showPopBubble('+1 💕', 'text-pink-300');
+                    heart.remove();
+                });
+
+                heartsContainer.appendChild(heart);
+                setTimeout(() => heart.remove(), 3200);
+            }, 480);
+
+            gameCountdownInterval = setInterval(() => {
+                gameSecondsLeft -= 1;
+                gameTimeBadge.textContent = `${gameSecondsLeft}с`;
+                if (gameSecondsLeft <= 0) {
+                    stopMiniGame(true);
+                }
+            }, 1000);
+        }
+
+        function stopMiniGame(finished = false) {
+            isGameRunning = false;
+            clearInterval(gameSpawnInterval);
+            clearInterval(gameCountdownInterval);
+            gameHud.classList.add('hidden');
+            gameBtnLabel.textContent = 'Гра';
+            heartsContainer.classList.add('pointer-events-none');
+
+            if (finished && gameScore > 0) {
+                sayPhrase(`Ура! Ти зловив ${gameScore} сердечок для принцески! 🎉💕`);
+                triggerLipsKiss();
+            }
+        }
+
+        // ==========================================
+        // 10. МОДАЛЬНІ ВІКНА: ДАТА, ЗАПИСКИ, НАЗАВЖДИ, СВІЙ PNG
+        // ==========================================
+        const togetherTimerDisplay = document.getElementById('togetherTimerDisplay');
+        const dateModal = document.getElementById('dateModal');
+        const relationshipDateInput = document.getElementById('relationshipDateInput');
+
+        function updateTogetherTimer() {
+            if (!state.startDate) {
+                togetherTimerDisplay.textContent = 'Натисни, щоб обрати дату';
+                return;
+            }
+            const start = new Date(state.startDate + 'T00:00:00');
+            const now = new Date();
+            const diff = now - start;
+
+            if (diff < 0) {
+                togetherTimerDisplay.textContent = 'Скоро наш особливий день ✨';
+                return;
+            }
+
+            const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+            const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+            const mins = Math.floor((diff / (1000 * 60)) % 60);
+            const secs = Math.floor((diff / 1000) % 60);
+
+            togetherTimerDisplay.textContent = `${days} дн. ${hours} год. ${mins} хв. ${secs} с.`;
+        }
+
+        setInterval(updateTogetherTimer, 1000);
+
+        document.getElementById('openDateModalBtn').addEventListener('click', () => {
+            relationshipDateInput.value = state.startDate || new Date().toISOString().split('T')[0];
+            dateModal.classList.remove('hidden');
+        });
+        document.getElementById('closeDateModal').addEventListener('click', () => dateModal.classList.add('hidden'));
+        document.getElementById('saveDateBtn').addEventListener('click', () => {
+            if (relationshipDateInput.value) {
+                state.startDate = relationshipDateInput.value;
+                saveState();
+                updateTogetherTimer();
+                playCuteSound('kiss');
+            }
+            dateModal.classList.add('hidden');
+        });
+
+        // Любовні записки (25 шт.)
+        const noteModal = document.getElementById('noteModal');
+        const noteText = document.getElementById('noteText');
+        const noteNumber = document.getElementById('noteNumber');
+
+        function renderCurrentNote() {
+            const idx = state.noteIndex % loveNotes.length;
+            noteNumber.textContent = idx + 1;
+            noteText.textContent = loveNotes[idx];
+            updateStatsUI();
+        }
+
+        document.getElementById('noteBtn').addEventListener('click', () => {
+            resetIdleSleepTimer();
+            renderCurrentNote();
+            noteModal.classList.remove('hidden');
+            playCuteSound('pop');
+        });
+
+        document.getElementById('nextNoteBtn').addEventListener('click', () => {
+            state.noteIndex = (state.noteIndex + 1) % loveNotes.length;
+            saveState();
+            renderCurrentNote();
+            playCuteSound('kiss');
+        });
+
+        document.getElementById('closeNoteModal').addEventListener('click', () => noteModal.classList.add('hidden'));
+
+        // Модальне вікно "Назавжди"
+        const foreverModal = document.getElementById('foreverModal');
+        document.getElementById('foreverModalBtn').addEventListener('click', () => {
+            foreverModal.classList.remove('hidden');
+            playCuteSound('pop');
+        });
+        document.getElementById('closeForeverModal').addEventListener('click', () => foreverModal.classList.add('hidden'));
+
+        document.getElementById('downloadHtmlBtn').addEventListener('click', () => {
+            const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+            const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'index.html';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            playCuteSound('kiss');
+        });
+
+        document.getElementById('copyBackupBtn').addEventListener('click', () => {
+            const backupStr = `Наша статистика ❤️ | Ніжність: ${state.tenderness}% | Обіймів: ${state.hugs} | Цьомів в губки: ${state.kisses} | Погладжувань: ${state.pats} | Рекорд гри: ${state.bestGame} | Дата: ${state.startDate || 'не вказана'}`;
+            const tempInput = document.createElement('textarea');
+            tempInput.value = backupStr;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+
+            const toast = document.getElementById('backupToast');
+            toast.classList.remove('hidden');
+            setTimeout(() => toast.classList.add('hidden'), 2500);
+            playCuteSound('pop');
+        });
+
+        // Завантаження свого PNG
+        const customPngInput = document.getElementById('customPngInput');
+        const customPngContainer = document.getElementById('customPngContainer');
+        const customPngImg = document.getElementById('customPngImg');
+
+        customPngInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                customPngImg.src = ev.target.result;
+                chibiSvg.classList.add('hidden');
+                customPngContainer.classList.remove('hidden');
+                sayPhrase('Ого, тепер принцеска виглядає так! ✨');
+            };
+            reader.readAsDataURL(file);
+        });
+
+        document.getElementById('resetSvgBtn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            customPngContainer.classList.add('hidden');
+            chibiSvg.classList.remove('hidden');
+        });
+
+        // ==========================================
+        // 11. ОБРОБНИКИ КНОПОК ТА ЗОН ПЕРСОНАЖА
+        // ==========================================
+        slider.addEventListener('input', (e) => {
+            resetIdleSleepTimer();
+            updateTenderness(e.target.value);
+            if (Math.random() > 0.65) spawnHeart();
+        });
+
+        document.getElementById('kissLipsBtn').addEventListener('click', triggerLipsKiss);
+        document.getElementById('hugBtn').addEventListener('click', triggerHug);
+        document.getElementById('spinBtn').addEventListener('click', triggerDanceSpin);
+        singBtn.addEventListener('click', toggleSinging);
+        gameBtn.addEventListener('click', startMiniGame);
+
+        // Інтерактивні зони на персонажі
+        document.getElementById('lipsKissZone').addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerLipsKiss();
+        });
+
+        document.getElementById('bodyHugZone').addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerHug();
+        });
+
+        document.getElementById('leftArmZone').addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerDanceSpin();
+        });
+
+        document.getElementById('rightArmZone').addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerDanceSpin();
+        });
+
+        document.getElementById('leftPigtailZone').addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerPigtailBoing('left');
+        });
+
+        document.getElementById('rightPigtailZone').addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerPigtailBoing('right');
+        });
+
+        // Фоновий потік сердечок
+        setInterval(() => {
+            if (!isGameRunning && state.tenderness > 15 && Math.random() * 100 < state.tenderness) {
+                spawnHeart();
+            }
+        }, 850);
+
+        // Ініціалізація при завантаженні
+        window.addEventListener('load', () => {
+            initNightStars();
+            applyTheme(state.theme);
+            updateSoundIcon();
+            updateStatsUI();
+            updateTenderness(state.tenderness);
+            updateTogetherTimer();
+            resetIdleSleepTimer();
+            sayPhrase('Принцеска хоче цьомчик в губки 💋');
+        });
+    </script>
+
+</body></html>
